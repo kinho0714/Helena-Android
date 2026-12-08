@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="lacreme_night">#1C1625</color>
+    <style name="Theme.LaCreme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#1C1625</item>
+        <item name="android:statusBarColor">#1C1625</item>
+        <item name="android:navigationBarColor">#1C1625</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>
