@@ -31,6 +31,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Preparar ferramentas Android
+        uses: android-actions/setup-android@v4
       - name: Instalar Android SDK 35
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
       - name: Compilar, testar e executar lint
