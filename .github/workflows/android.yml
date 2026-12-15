@@ -48,12 +48,6 @@ jobs:
           grep -x 'application-debuggable' <<<"$badging"
           "$build_tools/apksigner" verify "$apk"
       - uses: actions/upload-artifact@v4
-        with:
-          name: lacreme-preview-dev
-          path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 7
-      - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: verificacoes-android
