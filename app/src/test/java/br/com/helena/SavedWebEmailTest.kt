@@ -32,8 +32,8 @@ class SavedWebEmailTest {
         assertNull(webEmailOrNull("work @example.com"))
         assertNull(webEmailOrNull("some-password"))
         assertEquals(
-            listOf("own@gmail.com", "Work@example.com"),
-            listOf("Work@example.com").withWebEmail("work@example.com").withWebEmail("own@gmail.com")
+            listOf("own@example.net", "Work@example.com"),
+            listOf("Work@example.com").withWebEmail("work@example.com").withWebEmail("own@example.net")
         )
     }
 }

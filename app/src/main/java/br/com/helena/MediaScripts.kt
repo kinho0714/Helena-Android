@@ -5,68 +5,175 @@ import org.json.JSONObject
 /** Runs only in the visible ChatGPT document, using the site's composer and rendered output. */
 internal object MediaScripts {
     private const val Composer = """
-        const box = document.querySelector('#prompt-textarea,[data-testid="prompt-textarea"]');
-        const send = document.querySelector('button[data-testid="send-button"],button#composer-submit-button');
+        const visible = el => el.getClientRects().length > 0 && el.checkVisibility?.() !== false;
+        const candidates = [
+            '#prompt-textarea', '[data-testid="prompt-textarea"]',
+            'form [contenteditable="true"][role="textbox"]', 'form .tiptap[contenteditable="true"]',
+            'form textarea'
+        ];
+        let box = null;
+        for (const selector of candidates) {
+            box = [...document.querySelectorAll(selector)].find(el =>
+                visible(el) && (el.isContentEditable || el instanceof HTMLTextAreaElement ||
+                el instanceof HTMLInputElement) && !el.readOnly && !el.disabled);
+            if (box) break;
+        }
+        const form = box?.closest('form') || box?.closest('[data-testid="composer"]');
+        const send = [...(form || document).querySelectorAll(
+            'button[data-testid="send-button"],button#composer-submit-button,button[aria-label="Enviar mensagem"],' +
+            'button[aria-label="Send message"],button[aria-label="Enviar"],button[aria-label="Send"]'
+        )].find(el => visible(el) &&
+            !/voice|voz|dictat|ditado|stop|parar/i.test(
+                [el.getAttribute('aria-label'), el.getAttribute('data-testid')].join(' ')));
     """
 
-    fun send(prompt: String, submit: Boolean = false): String = onChatGpt("""
+    private const val Transcript = """
+        const clean = text => (text || '').normalize('NFKC')
+            .replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+        const RoleSelector = '[data-message-author-role],[data-turn],[data-author-role],' +
+            '[data-testid="user-message"],[data-testid="assistant-message"]';
+        const TurnSelector = 'article[data-testid^="conversation-turn-"],[data-turn-id][data-turn]';
+        const roleOf = node => {
+            const role = node.getAttribute('data-message-author-role') ||
+                node.getAttribute('data-turn') || node.getAttribute('data-author-role') ||
+                node.getAttribute('data-testid')?.split('-message')[0];
+            return ['user', 'assistant', 'tool'].includes(role) ? role : null;
+        };
+        const turns = [...document.querySelectorAll(TurnSelector + ',' + RoleSelector)]
+            .flatMap(node => {
+                if (node.parentElement?.closest(TurnSelector)) return [];
+                const outer = node.matches(TurnSelector);
+                const inner = [...node.querySelectorAll(RoleSelector)].find(child => roleOf(child));
+                const heading = outer ? clean(node.querySelector('h5,h6')?.textContent).toLowerCase() : '';
+                const role = roleOf(node) || (inner && roleOf(inner)) ||
+                    (/^(?:you said|você disse|tu disseste):?$/.test(heading) ? 'user' :
+                    /^(?:chatgpt said|o chatgpt disse|chatgpt disse):?$/.test(heading) ? 'assistant' : null);
+                if (!role || (!outer && node.parentElement?.closest(RoleSelector))) return [];
+                return [{node, content: inner || node, role}];
+            });
+        const latestUser = () => turns.filter(t => t.role === 'user').pop();
+        const turnKey = turn => turn.content.getAttribute('data-message-id') ||
+            turn.node.getAttribute('data-turn-id') || turn.node;
+        const promptMatches = (turn, prompt) => {
+            const expected = clean(prompt);
+            const parts = [...turn.content.querySelectorAll(
+                '[data-message-content],[data-testid="message-content"],.whitespace-pre-wrap,.markdown,[class*="user-message"]'
+            )];
+            const matches = text => clean(text).replace(/^(?:you said|você disse|tu disseste)\s*:?\s*/i, '') === expected;
+            if ([...parts, turn.content].some(node => matches(node.innerText) || matches(node.textContent))) return true;
+            const copy = turn.content.cloneNode(true);
+            copy.querySelectorAll('button,nav,svg,h5,h6,[role="toolbar"],.sr-only,[aria-hidden="true"]').forEach(n => n.remove());
+            return matches(copy.textContent);
+        };
+    """
+
+    fun send(prompt: String, submit: Boolean = false, requestId: String = ""): String = onChatGpt("""
         $Composer
-        if (!box) return 'wait';
-        if (document.querySelector('[data-testid="stop-button"]')) return 'wait';
+        if (!box || document.querySelector('[data-testid="stop-button"]')) return 'wait';
         const prompt = ${JSONObject.quote(prompt)};
-        if ((box.value ?? box.textContent).trim() !== prompt) {
-            if ((box.value ?? box.textContent).trim()) return 'draft';
+        const normalize = text => (text || '').replace(/\s+/g, ' ').trim();
+        const value = () => normalize(box.value ?? box.innerText ?? box.textContent);
+        if (value() !== normalize(prompt)) {
+            if (value()) return 'draft';
             if ($submit) return 'wait';
-            box.focus();
+            box.focus({preventScroll: true});
             if (box.isContentEditable) {
+                const range = document.createRange();
+                range.selectNodeContents(box);
+                range.collapse(false);
+                const selection = window.getSelection();
+                selection.removeAllRanges();
+                selection.addRange(range);
                 document.execCommand('insertText', false, prompt);
+                if (!value()) {
+                    const transfer = new DataTransfer();
+                    transfer.setData('text/plain', prompt);
+                    box.dispatchEvent(new ClipboardEvent('paste', {
+                        clipboardData: transfer, bubbles: true, cancelable: true
+                    }));
+                }
             } else {
-                Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(box, prompt);
-                box.dispatchEvent(new Event('input', {bubbles: true}));
+                const proto = box instanceof HTMLTextAreaElement
+                    ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+                Object.getOwnPropertyDescriptor(proto, 'value').set.call(box, prompt);
+                box.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: prompt, bubbles: true}));
             }
             return 'wait';
         }
         if (!send || send.disabled || send.getAttribute('aria-disabled') === 'true') return 'wait';
         if (!$submit) return 'ready';
+        $Transcript
+        const previous = latestUser();
+        window.__helenaSubmitted = {
+            id: ${JSONObject.quote(requestId)}, clickedAt: Date.now(),
+            previous: previous ? turnKey(previous) : null,
+            userCount: turns.filter(t => t.role === 'user').length
+        };
         send.click();
-        return 'sent';
+        return 'clicked';
     """)
 
-    fun findResult(prompt: String, video: Boolean, maxBytes: Long): String = onChatGpt("""
+    fun findResult(prompt: String, video: Boolean, maxBytes: Long, requestId: String): String = onChatGpt("""
+        $Transcript
         const state = window.__helenaReadMedia;
         const prompt = ${JSONObject.quote(prompt)};
+        const requestId = ${JSONObject.quote(requestId)};
         const video = $video;
-        if (state && state.prompt === prompt && state.video === video) {
-            if (state.error) return 'media-error';
-            return state.blob ? JSON.stringify({type: state.blob.type, size: state.blob.size}) : 'wait';
+        const user = latestUser();
+        if (!user) return 'wait';
+        const answers = turns.slice(turns.indexOf(user) + 1)
+            .filter(t => ['assistant', 'tool'].includes(t.role)).map(t => t.node);
+        // A click can be followed by a new user turn before the site publishes its text node.
+        const submission = window.__helenaSubmitted;
+        const key = turnKey(user);
+        const visibleText = clean(user.content.innerText || user.content.textContent);
+        const matches = promptMatches(user, prompt);
+        const sameSubmission = submission?.id === requestId;
+        const newTurn = sameSubmission && submission.previous !== key &&
+            turns.filter(t => t.role === 'user').length === submission.userCount + 1;
+        const generating = !!document.querySelector('[data-testid="stop-button"]');
+        const observed = sameSubmission && submission.observed === key;
+        // Accept a new turn in the empty chat we submitted to, even if the site's
+        // decorative labels make its displayed text differ from the composer.
+        const appeared = newTurn && submission.userCount === 0 &&
+            (visibleText || generating) && Date.now() - submission.clickedAt < 30000;
+        if (!matches && !appeared && !observed) return 'wait';
+        if (sameSubmission && submission.observed && !observed && !matches) return 'wait';
+        if (sameSubmission && (matches || appeared)) submission.observed = key;
+        if (state?.id === requestId && state.user === key) {
+            if (state.remote) return JSON.stringify({url: state.remote});
+            if (state.error) { delete window.__helenaReadMedia; return 'media-error'; }
+            return state.blob ? JSON.stringify({type: state.blob.type, size: state.blob.size}) : 'posted';
         }
-        const turns = [...document.querySelectorAll('[data-message-author-role]')];
-        const normalize = s => s.replace(/\s+/g, ' ').trim();
-        const index = turns.findLastIndex(t =>
-            t.dataset.messageAuthorRole === 'user' && normalize(t.innerText) === normalize(prompt));
-        if (index < 0 || turns.slice(index + 1).some(t => t.dataset.messageAuthorRole === 'user')) return 'wait';
-        const answers = turns.slice(index + 1).filter(t => ['assistant', 'tool'].includes(t.dataset.messageAuthorRole));
-        const rendered = answers.flatMap(t => [...t.querySelectorAll(video ? 'video' : 'img')]);
-        const item = rendered.find(e => video ? e.currentSrc : (e.complete && e.naturalWidth >= 256 && e.naturalHeight >= 256));
+        const rendered = answers.flatMap(t => [...t.querySelectorAll(video ? 'video' : 'img')])
+            .filter(e => e.getClientRects().length);
+        const item = rendered.find(e => video ? e.currentSrc : e.complete && e.naturalWidth >= 256 && e.naturalHeight >= 256);
+        if (!video && !item) {
+            rendered.filter(e => !e.complete && e.loading === 'lazy').forEach(e => { e.loading = 'eager'; });
+        }
         const download = video && !item ? answers.flatMap(t => [...t.querySelectorAll('a[download],a[href]')])
             .find(link => /\.(mp4|webm)(?:[?#]|$)/i.test(link.href) || /\.(mp4|webm)$/i.test(link.download)) : null;
         if (!item && !download) {
             const stop = document.querySelector('[data-testid="stop-button"]');
             const declined = answers.some(t => /(?:não (?:consigo|posso) (?:gerar|criar)(?:\s+um)?\s+vídeo|(?:cannot|can't) (?:generate|create)(?:\s+a)?\s+video)/i.test(t.innerText));
-            return video && !stop && declined ? 'video-unavailable' : 'wait';
+            return video && !stop && declined ? 'video-unavailable' : 'posted';
         }
         const url = new URL(item ? (item.currentSrc || item.src) : download.href, location.href);
-        const host = url.hostname;
-        const trusted = url.protocol === 'blob:' && url.origin === location.origin ||
-            url.protocol === 'https:' && (url.origin === location.origin ||
-                host === 'oaiusercontent.com' || host.endsWith('.oaiusercontent.com'));
+        const isCdn = address => address.protocol === 'https:' && !address.port &&
+            !address.username && !address.password &&
+            (address.hostname === 'oaiusercontent.com' || address.hostname.endsWith('.oaiusercontent.com'));
+        const trusted = (url.protocol === 'blob:' || url.protocol === 'https:') &&
+            url.origin === location.origin || isCdn(url);
         if (!trusted) return 'media-error';
-        const pending = {prompt, video};
+        const isChatGptMedia = url.protocol === 'https:' && url.origin === location.origin &&
+            /^\/backend-api\/estuary\/(?:content|public_content)$/.test(url.pathname);
+        const pending = {id: requestId, user: key};
         window.__helenaReadMedia = pending;
         (async () => {
             try {
                 const response = await fetch(url, {credentials: 'same-origin', redirect: 'error'});
-                if (!response.ok) throw new Error();
+                const finalUrl = new URL(response.url || url.href);
+                if (!response.ok || (finalUrl.origin !== location.origin && !isCdn(finalUrl))) throw new Error();
                 const type = (response.headers.get('content-type') || '').split(';')[0];
                 if (!(video ? /^video\/(mp4|webm)$/ : /^image\/(png|jpeg|webp|gif)$/).test(type)) throw new Error();
                 const reader = response.body.getReader();
@@ -82,7 +189,11 @@ internal object MediaScripts {
                 if (!size) throw new Error();
                 pending.blob = new Blob(chunks, {type});
             } catch (_) {
-                if (video || item.naturalWidth * item.naturalHeight > 16000000) { pending.error = true; return; }
+                const failed = () => {
+                    if (isCdn(url) || isChatGptMedia) pending.remote = url.href;
+                    else pending.error = true;
+                };
+                if (video || !item || item.naturalWidth * item.naturalHeight > 16000000) { failed(); return; }
                 try {
                     const canvas = document.createElement('canvas');
                     canvas.width = item.naturalWidth;
@@ -90,12 +201,12 @@ internal object MediaScripts {
                     canvas.getContext('2d').drawImage(item, 0, 0);
                     canvas.toBlob(blob => {
                         if (blob && blob.size && blob.size <= $maxBytes) pending.blob = blob;
-                        else pending.error = true;
+                        else failed();
                     }, 'image/png');
-                } catch (_) { pending.error = true; }
+                } catch (_) { failed(); }
             }
         })();
-        return 'wait';
+        return 'posted';
     """)
 
     fun readChunk(start: Long, end: Long): String = onChatGpt("""
@@ -146,15 +257,15 @@ internal object MediaScripts {
     fun attachmentReady(name: String): String = onChatGpt("""
         $Composer
         const name = ${JSONObject.quote(name)};
-        const form = box?.closest('form') || box?.closest('[data-testid="composer"]') || send?.closest('form');
-        if (!form || form.getAttribute('aria-busy') === 'true' ||
-            form.querySelector('[role="progressbar"],[data-testid*="upload-progress"]')) return 'wait';
-        const named = [...form.querySelectorAll('[title],[aria-label],img')].some(e =>
+        const area = form || send?.closest('form');
+        if (!area || area.getAttribute('aria-busy') === 'true' ||
+            area.querySelector('[role="progressbar"],[data-testid*="upload-progress"]')) return 'wait';
+        const named = [...area.querySelectorAll('[title],[aria-label],img')].some(e =>
             [e.title, e.getAttribute('aria-label'), e.alt].some(v => v && v.includes(name)));
-        const attachment = form.querySelector(
+        const attachment = area.querySelector(
             '[data-testid*="attachment"] img,[data-testid*="attachment-thumbnail"],' +
             'button[data-testid*="remove-attachment"],button[aria-label^="Remove attachment"],button[aria-label^="Remover anexo"]');
-        return named || attachment || form.innerText.includes(name) ? 'ok' : 'wait';
+        return named || attachment || area.innerText.includes(name) ? 'ok' : 'wait';
     """)
 
     private fun onChatGpt(body: String): String = """

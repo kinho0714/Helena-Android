@@ -103,21 +103,61 @@ internal class Workspace(context: Context) {
     val removedProfiles: Set<String> get() = preferences.getStringSet("removed", emptySet()).orEmpty()
 
     fun tabs(): List<AccountTab> {
-        val json = preferences.getString("tabs", null)
-            ?: return listOf(Provider.CHATGPT, Provider.CLAUDE, Provider.GEMINI)
-                .map { newTab(it) }
-                .also { initial -> save(initial, selectedId) }
-        return decodeAccountTabs(json)
+        preferences.getString("tabs", null)?.let { return decodeAccountTabs(it) }
+        synchronized(TabRegistryLock) {
+            preferences.getString("tabs", null)?.let { return decodeAccountTabs(it) }
+            val initial = listOf(Provider.CHATGPT, Provider.CLAUDE, Provider.GEMINI).map { newTab(it) }
+            save(initial, selectedId)
+            return initial
+        }
+    }
+
+    // Remember which tab was authenticating, without storing its URL or the code.
+    val pendingWebSignIn: String? get() = preferences.getString("web-sign-in-tab", null)
+
+    fun rememberWebSignIn(id: String?) {
+        if (pendingWebSignIn != id) preferences.edit().putString("web-sign-in-tab", id).apply()
+    }
+
+    fun selectTab(id: String?) {
+        if (selectedId != id) preferences.edit().putString("selected", id).apply()
     }
 
     fun savedWebEmails(): List<String> = preferences.getStringSet("web-emails", null)
         .orEmpty().sortedWith(String.CASE_INSENSITIVE_ORDER)
 
     fun save(tabs: List<AccountTab>, selected: String?, removed: String? = null, emails: List<String>? = null) {
-        val edit = preferences.edit().putString("tabs", encodeAccountTabs(tabs)).putString("selected", selected)
+        val encoded = encodeAccountTabs(tabs)
+        val registryChanged = preferences.getString("tabs", null) != encoded
+        val edit = preferences.edit().putString("tabs", encoded).putString("selected", selected)
         if (removed != null) edit.putStringSet("removed", removedProfiles + removed)
         if (emails != null) edit.putStringSet("web-emails", emails.toSet())
-        edit.apply()
+        if (registryChanged || removed != null) edit.commit() else edit.apply()
+    }
+
+    fun employees(): List<Employee> = preferences.getString("office-v1", null)
+        ?.let { decodeOffice(JSONArray(it)) }.orEmpty()
+
+    fun saveEmployees(employees: List<Employee>) {
+        check(preferences.edit().putString("office-v1", encodeOffice(employees).toString()).commit()) {
+            "Não foi possível salvar a equipe."
+        }
+    }
+
+    fun mergePortableWorkspace(backup: PortableBackup): WorkspaceRestore {
+        val currentTabs = tabs()
+        val currentOffice = employees()
+        val tabPlan = planOfficeTabRestore(currentTabs, backup.tabs) { sourceId ->
+            preferences.getString("office-import-$sourceId", null)
+        }
+        val mergedOffice = mergeOffice(currentOffice, backup.employees, tabPlan.bindings)
+        val edit = preferences.edit().putString("tabs", encodeAccountTabs(tabPlan.tabs))
+            .putString("office-v1", encodeOffice(mergedOffice).toString())
+        for ((sourceId, tabId) in tabPlan.bindings) {
+            if (sourceId != tabId) edit.putString("office-import-$sourceId", tabId)
+        }
+        check(edit.commit()) { "Não foi possível guardar as abas e a equipe." }
+        return WorkspaceRestore(tabPlan.tabs.size - currentTabs.size, mergedOffice.size - currentOffice.size)
     }
 
     fun setAssistantVisible(visible: Boolean) {
@@ -136,26 +176,15 @@ internal class Workspace(context: Context) {
         preferences.edit().remove("page-$id").apply()
     }
 
-    private fun conversationAddress(tab: AccountTab, address: String): String? {
-        val url = httpsUri(address) ?: return null
-        if (url.host != tab.host || url.port !in listOf(-1, 443)) return null
-        val path = url.encodedPath ?: return null
-        val pattern = when (tab.provider) {
-            Provider.CHATGPT -> chatGptConversation
-            Provider.CLAUDE -> claudeConversation
-            Provider.DEEPSEEK -> deepSeekConversation
-            else -> return null
-        }
-        return if (pattern.matches(path)) "https://${tab.host}$path" else null
-    }
-
-    private companion object {
-        val chatGptConversation = Regex("/(?:g/[A-Za-z0-9_-]+/)?c/[A-Za-z0-9_-]{8,100}/?")
-        val claudeConversation = Regex("/chat/[A-Za-z0-9_-]{8,100}/?")
-        val deepSeekConversation = Regex("/a/chat/s/[A-Za-z0-9_-]{8,100}/?")
-    }
+    fun conversationAddress(tab: AccountTab, address: String): String? =
+        durableConversationAddress(tab.provider, address)
 
     fun forgetRemoved(profile: String) {
         preferences.edit().putStringSet("removed", removedProfiles - profile).apply()
     }
+
+    private companion object {
+        val TabRegistryLock = Any()
+    }
+
 }

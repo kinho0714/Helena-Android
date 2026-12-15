@@ -1,5 +1,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <queries>
         <intent>
             <action android:name="android.intent.action.VIEW" />
@@ -16,6 +21,11 @@
         android:icon="@mipmap/ic_lacreme"
         android:theme="@style/Theme.LaCreme"
         android:usesCleartextTraffic="false">
+        <service android:name=".TransferWorkService" android:exported="false" android:foregroundServiceType="dataSync" />
+        <service android:name=".ComputeWorkService" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-started local model benchmark or document knowledge analysis with progress, pause, and cancellation" />
+        </service>
         <activity
             android:name=".MainActivity"
             android:alwaysRetainTaskState="true"

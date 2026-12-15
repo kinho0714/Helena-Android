@@ -21,6 +21,25 @@ class BrowserNavigationTest {
     }
 
     @Test
+    fun loginSurvivesTrimmingWhenAnotherTabIsActive() {
+        val keep = protectedWebTabs("chat", "chat", "files", "otp", setOf("transfer"))
+        val oldestFirst = listOf("otp", "idle", "files", "transfer", "chat")
+        assertEquals(listOf("idle"), tabEvictions(oldestFirst, 1, keep))
+        assertTrue(tabEvictions(oldestFirst, 1, keep).none { it == "otp" })
+    }
+
+    @Test
+    fun signInPathsStayOutOfRestoredWebHistory() {
+        for (path in listOf("/email-verification", "/log-in", "/sign_in/continue", "/api/auth/callback", "/otp")) {
+            assertTrue(isWebSignInPage("chatgpt.com", path))
+            assertFalse(canSnapshotWebPage("chatgpt.com", path))
+        }
+        assertFalse(canSnapshotWebPage("auth.openai.com", "/workspace"))
+        assertTrue(canSnapshotWebPage("chatgpt.com", "/c/conversation-id"))
+        assertTrue(canSnapshotWebPage("claude.ai", "/chat/author-notes"))
+    }
+
+    @Test
     fun backSkipsCompletedSignInAndKeepsEarlierContent() {
         val history = listOf(
             "chatgpt.com" to "/c/previous",

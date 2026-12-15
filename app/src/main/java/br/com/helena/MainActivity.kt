@@ -10,9 +10,12 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import java.io.File
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -46,6 +49,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -54,20 +60,185 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 
-private val Night = Color(0xFF1C1625)
-private val Panel = Color(0xFF292034)
-private val Selected = Color(0xFF3B2D4C)
-private val Lavender = Color(0xFFC7A2F0)
-private val Periwinkle = Color(0xFFB4BFFA)
-private val Ink = Color(0xFFF2EDF6)
-private val Muted = Color(0xFFBFB2CF)
-private val Line = Color(0xFF51435F)
-
 class MainActivity : ComponentActivity() {
     private lateinit var browser: AccountBrowser
     private lateinit var chat: HelenaChat
     private lateinit var media: ImageVideoWorkflow
     private var exportVideo = true
+    private var tabExport: Pair<String, TabDownload>? = null
+    private lateinit var workspaceStore: Workspace
+    private lateinit var projectStore: ProjectStore
+    private lateinit var brainStore: BrainStore
+    private lateinit var memoryAnalysis: BrainAnalysisRunner
+    private var backupOpen by mutableStateOf(false)
+    private var backupBusy by mutableStateOf(false)
+    private var backupMessage by mutableStateOf<String?>(null)
+    private var backupPreview by mutableStateOf<PortableBackup?>(null)
+    private var backupStaging: File? = null
+    private var employees by mutableStateOf<List<Employee>>(emptyList())
+    private var officeMessage by mutableStateOf<String?>(null)
+
+    private fun updateOffice(change: (List<Employee>) -> List<Employee>): Boolean {
+        if (backupBusy) return false
+        val current = employees
+        val next = change(current)
+        if (next == current) return true
+        return try {
+            workspaceStore.saveEmployees(next)
+            employees = next
+            officeMessage = null
+            true
+        } catch (_: IllegalStateException) {
+            officeMessage = "Não foi possível salvar a equipe. Tente de novo."
+            false
+        }
+    }
+
+    private val backupExportPicker = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) runBackup("Backup salvo.") {
+            val tabs = workspaceStore.tabs().mapNotNull { it.toPortableTab(includeId = true) }
+            val ids = tabs.mapNotNull(PortableTab::sourceId).toSet()
+            val assigned = workspaceStore.employees().filter { it.link.kind != OfficeKind.WEB || it.link.target in ids }
+            val snapshot = PortableBackup(projectStore.portableProjects(), tabs, assigned, brainStore.bundle())
+            // Build the ZIP privately first so a damaged source never overwrites the selected document.
+            val staged = File.createTempFile("backup-export-", ".zip", cacheDir)
+            try {
+                BackupArchive.write(staged.outputStream(), snapshot)
+                checkNotNull(contentResolver.openOutputStream(uri, "wt")) { "O Android não abriu o destino." }.use { output ->
+                    staged.inputStream().use { it.copyTo(output) }
+                }
+            } finally {
+                staged.delete()
+            }
+        }
+    }
+
+    private val backupImportPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && !backupBusy) {
+            clearBackupPreview()
+            backupBusy = true
+            backupOpen = true
+            backupMessage = null
+            lifecycleScope.launch {
+                try {
+                    val stage = java.nio.file.Files.createTempDirectory(cacheDir.toPath(), "backup-import-").toFile()
+                    backupStaging = stage
+                    backupPreview = withContext(Dispatchers.IO) {
+                        checkNotNull(contentResolver.openInputStream(uri)) { "O Android não abriu o arquivo." }.use {
+                            BackupArchive.read(it, stage)
+                        }
+                    }
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (error: Exception) {
+                    clearBackupPreview()
+                    backupMessage = if (error is IllegalArgumentException) error.message else "Backup inválido ou arquivo indisponível."
+                } finally {
+                    backupBusy = false
+                    if (isDestroyed) clearBackupPreview()
+                }
+            }
+        }
+    }
+
+    private fun runBackup(success: String? = null, action: suspend () -> Unit) {
+        if (backupBusy) return
+        backupOpen = true
+        backupBusy = true
+        backupMessage = null
+        lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) { action() }
+                if (success != null) backupMessage = success
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                backupMessage = if (error is IllegalArgumentException || error is IllegalStateException) error.message
+                    else "Não consegui concluir o backup. Confira o arquivo e o espaço disponível."
+            } finally {
+                backupBusy = false
+                if (isDestroyed) clearBackupPreview()
+            }
+        }
+    }
+
+    private fun restoreBackup() {
+        val snapshot = backupPreview ?: return
+        val stage = backupStaging ?: return
+        backupPreview = null
+        runBackup {
+            val projects = projectStore.mergePortableProjects(snapshot.projects)
+            val restored = try {
+                workspaceStore.mergePortableWorkspace(snapshot)
+            } catch (failure: Exception) {
+                withContext(Dispatchers.Main) { chat.refreshProjects() }
+                throw IllegalStateException("$projects projeto(s) recuperado(s). Não consegui salvar as abas e a equipe.", failure)
+            }
+            val memory = try {
+                snapshot.brain?.let { brainStore.restore(it, projectStore.projectBindings(snapshot.projects)) }
+            } catch (failure: Exception) {
+                withContext(Dispatchers.Main) { chat.refreshProjects(); employees = workspaceStore.employees() }
+                throw IllegalStateException("Projetos, abas e equipe foram processados. A memória não foi mesclada: ${failure.message}", failure)
+            }
+            withContext(Dispatchers.Main) {
+                chat.refreshProjects()
+                employees = workspaceStore.employees()
+                val skipped = snapshot.employees.size - restored.employeesAdded
+                backupMessage = "$projects projeto(s), ${restored.tabsAdded} aba(s) e ${restored.employeesAdded} funcionário(s) adicionados." +
+                    if (skipped == 0) "" else " $skipped funcionário(s) já existiam ou estavam sem vínculo seguro."
+                if (memory != null) backupMessage = backupMessage.orEmpty() + " Memória mesclada."
+                if (backupStaging == stage) clearBackupPreview()
+            }
+        }
+    }
+
+    private fun clearBackupPreview() {
+        backupPreview = null
+        backupStaging?.deleteRecursively()
+        backupStaging = null
+    }
+
+    private val tabExportPicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val pending = tabExport
+        tabExport = null
+        if (pending != null) lifecycleScope.launch {
+            val (tabId, download) = pending
+            val uri = result.data?.data
+            try {
+                if (result.resultCode == RESULT_OK && uri != null) {
+                    withContext(Dispatchers.IO) {
+                        checkNotNull(contentResolver.openOutputStream(uri)).use { output ->
+                            download.file.inputStream().use { input -> input.copyTo(output) }
+                        }
+                    }
+                    browser.finishDownloadExport(tabId, "Arquivo salvo • ${download.name}", saved = true)
+                } else {
+                    browser.finishDownloadExport(tabId, "O download não foi salvo. Você pode baixá-lo novamente.", saved = false)
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                browser.finishDownloadExport(tabId, "Não consegui salvar o arquivo no local selecionado.", saved = false)
+            } finally {
+                download.file.delete()
+            }
+        }
+    }
+
+    private fun pickTabDownload(tabId: String, download: TabDownload) {
+        check(tabExport == null)
+        tabExport = tabId to download
+        try {
+            tabExportPicker.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = download.mime
+                putExtra(Intent.EXTRA_TITLE, download.name)
+            })
+        } catch (failure: Exception) {
+            tabExport = null
+            throw failure
+        }
+    }
     private val mediaImport = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) lifecycleScope.launch { media.importImage(uri) }
     }
@@ -83,7 +254,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private val projectPicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        if (result.resultCode == RESULT_OK) result.data?.data?.let(chat::importProject)
+        if (result.resultCode == RESULT_OK) result.data?.data?.let { uri ->
+            chat.importProject(uri) { memoryAnalysis.chooseForProject(it.id) }
+        }
     }
 
     private fun pickProject() {
@@ -93,32 +266,42 @@ class MainActivity : ComponentActivity() {
         })
     }
 
+    private var activityRequest by mutableIntStateOf(0)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra("open-activities", false)) activityRequest++
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent.getBooleanExtra("open-activities", false)) activityRequest++
         val workspace = Workspace(this)
-        browser = AccountBrowser(this, workspace, savedInstanceState?.getBundle(BrowserHistory), filePicker::launch)
+        workspaceStore = workspace
+        employees = workspace.employees()
+        projectStore = ProjectStore(applicationContext)
+        browser = AccountBrowser(this, workspace, savedInstanceState?.getBundle(BrowserHistory), filePicker::launch, ::pickTabDownload)
+        savedInstanceState?.getStringArray("tab-export")?.takeIf { it.size == 4 }?.let {
+            val pending = java.io.File(cacheDir, it[0])
+            if (pending.isFile) tabExport = it[3] to TabDownload(pending, it[1], it[2])
+        }
         chat = ViewModelProvider(this)[HelenaChat::class.java]
+        brainStore = chat.brainStore
+        memoryAnalysis = chat.memoryAnalysis
         media = ImageVideoWorkflow(this, workspace, browser)
         exportVideo = savedInstanceState?.getBoolean("media-export-video", true) ?: true
         workspace.removedProfiles.forEach { profile ->
             if (browser.deleteProfile(profile)) workspace.forgetRemoved(profile)
         }
         setContent {
-            MaterialTheme(
-                colorScheme = darkColorScheme(
-                    background = Night, surface = Panel, primary = Lavender, onPrimary = Night,
-                    onBackground = Ink, onSurface = Ink, onSurfaceVariant = Muted,
-                    secondary = Periwinkle, onSecondary = Night, secondaryContainer = Selected,
-                    onSecondaryContainer = Ink, primaryContainer = Selected, onPrimaryContainer = Lavender,
-                    surfaceContainerLow = Night, surfaceContainer = Panel, surfaceContainerHigh = Selected,
-                    surfaceVariant = Panel, outline = Color(0xFF8D7E9D), outlineVariant = Line
-                )
-            ) {
+            LaCremeTheme {
                 Surface(color = Night, modifier = Modifier.fillMaxSize()) {
                     HelenaWorkspace(
-                        workspace, browser, chat, media, ::pickProject,
+                        workspace, browser, chat, media, brainStore, memoryAnalysis, ::pickProject,
                         importImage = { mediaImport.launch(arrayOf("image/*")) },
-                        exportMedia = ::pickMediaExport
+                        exportMedia = ::pickMediaExport,
+                        openBackup = { backupOpen = true; backupMessage = null },
+                        employees = employees, officeMessage = officeMessage, updateOffice = ::updateOffice, activityRequest = activityRequest
                     ) { prompt ->
                         if (chat.beginSessionCheck(prompt)) {
                             lifecycleScope.launch {
@@ -133,6 +316,13 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+                    if (backupOpen) BackupPanel(
+                        backupBusy, backupPreview, backupMessage,
+                        close = { clearBackupPreview(); backupOpen = false },
+                        export = { backupExportPicker.launch("laCreme-backup.zip") },
+                        import = { backupImportPicker.launch(arrayOf("application/zip", "application/octet-stream")) },
+                        restore = ::restoreBackup
+                    )
                 }
             }
         }
@@ -150,18 +340,31 @@ class MainActivity : ComponentActivity() {
         })
     }
 
+    override fun onStart() {
+        super.onStart()
+        browser.setBackground(false)
+    }
+
     override fun onStop() {
         chat.saveDraft()
-        val cookies = browser.cookieManagers()
-        lifecycleScope.launch(Dispatchers.IO) {
-            cookies.forEach { manager -> manager.flush() }
-        }
+        browser.setBackground(true)
+        browser.flushCookies()
         super.onStop()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND && ::browser.isInitialized) {
+            browser.trimViewsUnderPressure()
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBundle(BrowserHistory, browser.saveHistory())
+        tabExport?.let { (tabId, download) ->
+            outState.putStringArray("tab-export", arrayOf(download.file.name, download.name, download.mime, tabId))
+        }
         outState.putBoolean("media-export-video", exportVideo)
     }
 
@@ -171,6 +374,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        if (!backupBusy) clearBackupPreview()
         browser.destroy()
         super.onDestroy()
     }
@@ -186,9 +390,16 @@ private fun HelenaWorkspace(
     browser: AccountBrowser,
     chat: HelenaChat,
     media: ImageVideoWorkflow,
+    brain: BrainStore,
+    memoryAnalysis: BrainAnalysisRunner,
     pickProject: () -> Unit,
     importImage: () -> Unit,
     exportMedia: (Boolean) -> Unit,
+    openBackup: () -> Unit,
+    employees: List<Employee>,
+    officeMessage: String?,
+    updateOffice: ((List<Employee>) -> List<Employee>) -> Boolean,
+    activityRequest: Int,
     verifySessions: (String) -> Unit
 ) {
     var section by rememberSaveable {
@@ -196,20 +407,60 @@ private fun HelenaWorkspace(
     }
     var expandedBrowser by rememberSaveable { mutableStateOf(false) }
     var mediaDialog by rememberSaveable { mutableStateOf(false) }
+    var memoryReview by rememberSaveable { mutableStateOf(false) }
+    var labOpen by rememberSaveable { mutableStateOf(false) }
+    var activitiesOpen by rememberSaveable { mutableStateOf(false) }
+    var lastActivityRequest by rememberSaveable { mutableIntStateOf(0) }
+    var brainWeb by remember { mutableStateOf<BrainWebRequest?>(null) }
+    var memoryResume by remember { mutableStateOf<Pair<BrainDocument, MemoryEngine>?>(null) }
+    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    LaunchedEffect(activityRequest) {
+        if (activityRequest > lastActivityRequest) {
+            lastActivityRequest = activityRequest
+            activitiesOpen = true
+        }
+    }
+    var memoryCommand by remember { mutableStateOf<Job?>(null) }
+    var officeOpen by rememberSaveable { mutableStateOf(false) }
+    var officeSettings by remember { mutableStateOf<OfficeLink?>(null) }
     var requestedTab by remember { mutableStateOf<String?>(null) }
     var mediaTask by remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
+    val appContext = LocalContext.current.applicationContext
+    val queue = chat.orchestrator
+    LaunchedEffect(queue) { queue.initialize() }
+    var taskOpen by rememberSaveable { mutableStateOf(false) }
+    var taskNew by rememberSaveable { mutableStateOf(false) }
+    var taskPreset by rememberSaveable { mutableStateOf("") }
+    var taskSelected by rememberSaveable { mutableStateOf<String?>(null) }
+    val openTasks: (Boolean, String, String?) -> Unit = { create, request, selected ->
+        taskNew = create
+        taskPreset = request
+        taskSelected = selected
+        taskOpen = true
+    }
+    val taskCandidates: () -> List<WorkerCandidate> = {
+        delegationCandidates(workspace.employees(), workspace.tabs(), browser, chat, media, queue.tasks)
+    }
+    val webWorkers = employees.mapNotNull { member ->
+        val tab = workspace.tabs().find { it.id == member.link.target } ?: return@mapNotNull null
+        if (member.link.kind != OfficeKind.WEB || !member.enabled || OfficePermission.OFFICE_TEXT !in member.permissions ||
+            !tab.usesInternalBrowser(browser.supportsProfiles) ||
+            OfficeCapability.WEB_CONVERSATION !in officeWebSource(tab, false).capabilities) null
+        else MemoryWebWorker(member.id, tab.id, member.name)
+    }
     val selectSection: (WorkspaceSection) -> Unit = { next ->
-        if (section != next) {
+        if (section != next && memoryCommand == null) {
             section = next
             expandedBrowser = false
             if (next != WorkspaceSection.TABS) requestedTab = null
-            if (next != WorkspaceSection.PROJECTS) {
+            if (next == WorkspaceSection.HELENA || next == WorkspaceSection.TABS) {
                 workspace.setAssistantVisible(next == WorkspaceSection.HELENA)
             }
             chat.saveDraft()
         }
     }
+    val openMemoryReview = { memoryReview = true; selectSection(WorkspaceSection.MEMORY) }
     val openMediaTab: (AccountTab) -> Unit = { tab ->
         workspace.save(workspace.tabs(), tab.id)
         requestedTab = tab.id
@@ -220,11 +471,18 @@ private fun HelenaWorkspace(
         selectSection(WorkspaceSection.HELENA)
     }
 
-    fun startMedia(plan: suspend () -> ImageVideoPlan) {
-        mediaTask = scope.launch { media.start(plan, openMediaTab, showChat) }
+    suspend fun planMediaRequest(prompt: String): PlannedMedia {
+        val available = media.tabs()
+        singleImagePlan(prompt, available)?.let { return PlannedMedia(it) }
+        val wan = requestsWan(prompt)
+        if (available.size < if (wan) 1 else 2) {
+            throw ApiFailure(if (wan) "Abra uma aba interna do ChatGPT para gerar a imagem."
+                else "Escolha uma segunda aba interna para o vídeo ou peça explicitamente para usar o Wan.")
+        }
+        return chat.planImageVideo(prompt, available, wan)
     }
 
-    BackHandler(enabled = section == WorkspaceSection.PROJECTS) {
+    BackHandler(enabled = section == WorkspaceSection.PROJECTS || section == WorkspaceSection.MEMORY) {
         selectSection(if (workspace.showAssistant) WorkspaceSection.HELENA else WorkspaceSection.TABS)
     }
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
@@ -235,30 +493,135 @@ private fun HelenaWorkspace(
             }
             LinearProgressIndicator(Modifier.fillMaxWidth())
         }
+        if (!expandedBrowser && !activitiesOpen && !labOpen) {
+            val count = chat.activities.records.count { it.status == WorkStatus.RUNNING }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.End) {
+                LaCremeShortcut(if (count == 0) "Atividades" else "Atividades · $count",
+                    accent = if (count > 0) ActivityLavender else Outline, onClick = {
+                    activitiesOpen = true
+                    if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                        androidx.core.content.ContextCompat.checkSelfPermission(appContext, android.Manifest.permission.POST_NOTIFICATIONS) !=
+                        android.content.pm.PackageManager.PERMISSION_GRANTED) askNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                })
+            }
+        }
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            when (section) {
+            if (activitiesOpen) ActivityCenter(chat.activities, queue.tasks, { activitiesOpen = false }, { row ->
+                val id = row.id.substringAfter(':')
+                when {
+                    row.id.startsWith("model:") -> LocalModel.catalog.find { it.name == id }?.let(chat.localModels::download)
+                    row.id.startsWith("lab:sequence:") -> startLabSequence(appContext, chat.localModels, row.id)
+                    row.id.startsWith("lab:") -> LocalModel.catalog.find { it.name == id.substringBefore(':') }?.let {
+                        startLab(appContext, chat.localModels, it, id.substringAfter(':', "").toIntOrNull(), resume = true)
+                    }
+                    row.id.startsWith("brain-web:") -> {
+                        val parts = id.split(':')
+                        val worker = webWorkers.find { it.id == parts.getOrNull(1) }
+                        if (worker != null) scope.launch {
+                            val doc = withContext(Dispatchers.IO) { brain.load().documents.find { it.nodeId == parts.firstOrNull() } }
+                            if (doc != null) brainWeb = BrainWebRequest(doc, worker)
+                        }
+                    }
+                    row.id.startsWith("brain:") -> memoryAnalysis.resume(row.id) { doc, engine -> memoryResume = doc to engine }
+                    row.id.startsWith("office:") -> openTasks(false, "", id)
+                    row.id.startsWith("download:") -> workspace.tabs().find { it.id == id.substringBefore(':') }?.let {
+                        activitiesOpen = false
+                        openMediaTab(it)
+                    }
+                    row.id.startsWith("chat-api:") -> {
+                        val projectId = id.substringBefore(':')
+                        val threadId = id.substringAfter(':', LegacyHelenaThread)
+                        val target = chat.projects.find { it.id == projectId }
+                        if (projectId == "geral" || target != null) {
+                            if (chat.project != target) chat.selectProject(target)
+                            if (chat.project == target) {
+                                chat.selectThread(threadId)
+                                if (chat.activeThread == threadId) chat.runPending()
+                            }
+                        }
+                        activitiesOpen = false
+                        showChat()
+                    }
+                }
+            }) { openTasks(false, "", it) }
+            else if (labOpen) LocalLabScreen(chat.localModels, chat.busy || queue.busy || media.working || memoryAnalysis.running) { labOpen = false }
+            else when (section) {
                 WorkspaceSection.HELENA -> HelenaChatScreen(
                     chat, browser,
                     openProjects = { selectSection(WorkspaceSection.PROJECTS) },
                     openTabs = { selectSection(WorkspaceSection.TABS) },
+                    openOffice = { officeOpen = true },
+                    openTasks = { openTasks(false, "", null) },
+                    openMemoryReview = openMemoryReview,
+                    openLab = {
+                        browser.trimViewsUnderPressure()
+                        labOpen = true
+                    },
+                    newTask = { openTasks(true, chat.draft.trim(), null) },
+                    delegationTasks = queue.tasks.filter {
+                        it.projectId == chat.project?.id && chat.taskThread(it.id) == chat.activeThread
+                    }.take(3),
+                    openTask = { openTasks(false, "", it) },
+                    officeSettings = officeSettings,
+                    clearOfficeSettings = { officeSettings = null },
                     newMedia = { mediaDialog = true },
-                    mediaWorking = media.working,
+                    mediaWorking = media.working || queue.busy || memoryCommand != null,
                     mediaControls = {
                         ImageVideoControls(
                             media = media,
-                            resumeJob = { mediaTask = scope.launch { media.resume(openMediaTab, showChat) } },
+                            resumeJob = { if (!chat.busy && !chat.connectionBusy) {
+                                mediaTask = scope.launch { media.resume(::planMediaRequest, openMediaTab, showChat) }
+                            } },
+                            pauseJob = { mediaTask?.cancel() },
+                            endJob = { scope.launch { media.endTask(showChat) } },
+                            generateWan = { mediaTask = scope.launch { media.switchToWan(showChat) } },
                             importImage = importImage,
                             exportMedia = exportMedia
                         )
                     }
                 ) { prompt ->
-                    if (requestsImageVideo(prompt)) {
-                        if (!media.working && !chat.busy && chat.progress == null) {
-                            val available = media.tabs()
-                            chat.recordTabAction("Vou preparar o fluxo Imagem → Vídeo.")
-                            startMedia {
-                                if (available.size < 2) throw ApiFailure("Abra duas abas internas do ChatGPT antes de iniciar o fluxo.")
-                                chat.planImageVideo(prompt.trim(), available)
+                    val delegated = delegatedRequest(prompt) ?: directOfficeRequest(prompt)?.takeIf { request ->
+                        employees.any { normalizedLabel(it.name) == request.target } ||
+                            Engine.entries.any { normalizedLabel(it.title) == request.target }
+                    }?.let { prompt.trim() }
+                    val memory = memoryIntent(prompt)
+                    if (memory != null) {
+                        if (containsCredential(prompt)) chat.rejectSensitiveCommand()
+                        else if (memoryCommand == null && !chat.busy && chat.progress == null && !chat.connectionBusy && !chat.importing) {
+                            val previous = chat.entries.lastOrNull { !it.summary && it.engine == null && it.localModel == null }?.text
+                            memoryCommand = scope.launch {
+                                try {
+                                    val message = withContext(Dispatchers.IO) { brain.reviewCommand(memory, previous) }
+                                    chat.recordMemoryAction(prompt, message)
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    throw cancelled
+                                } catch (failure: Exception) {
+                                    chat.recordMemoryAction(prompt, failure.message ?: "A proposta não pôde ser preparada.")
+                                } finally { memoryCommand = null }
+                            }
+                        }
+                        true
+                    } else if (delegated != null) {
+                        if (containsCredential(delegated)) chat.rejectSensitiveCommand()
+                        else {
+                            openTasks(true, delegated, null)
+                        }
+                        true
+                    } else if (requestsImageVideo(prompt) || singleImageRequest(prompt) != null) {
+                        if (!media.working && !chat.busy && !chat.connectionBusy && chat.progress == null) {
+                            val imageRequest = singleImageRequest(prompt)
+                            if (containsCredential(prompt)) {
+                                chat.rejectSensitiveCommand()
+                            } else if (imageRequest != null && imageRequest.second.isBlank()) {
+                                chat.recordTabAction("Diga o que a imagem deve mostrar na aba “${imageRequest.first}”.")
+                            } else if (media.hasPendingTask) {
+                                chat.recordTabAction("Retome ou encerre a tarefa aberta antes de iniciar outra.")
+                            } else {
+                                chat.recordTabAction(if (imageRequest != null) "Vou enviar o pedido de imagem à aba indicada." else "Vou preparar o fluxo Imagem → Vídeo.")
+                                val request = prompt.trim()
+                                mediaTask = scope.launch {
+                                    media.startRequest(request, ::planMediaRequest, openMediaTab, showChat)
+                                }
                             }
                         }
                         true
@@ -267,13 +630,32 @@ private fun HelenaWorkspace(
                         true
                     } else openTabFromChat(prompt, workspace, chat) { selectSection(WorkspaceSection.TABS) }
                 }
-                WorkspaceSection.TABS -> WebTabs(workspace, browser, expandedBrowser, requestedTab) { expandedBrowser = it }
+                WorkspaceSection.TABS -> WebTabs(
+                    workspace, browser, expandedBrowser, requestedTab,
+                    onTabRequestConsumed = { requestedTab = null },
+                    canUseImage = { tab, saved -> media.canUseDownloadedImage(tab, saved) },
+                    useImage = { saved ->
+                        scope.launch {
+                            media.importImage(saved.uri)
+                            showChat()
+                        }
+                    }
+                ) { expandedBrowser = it }
+                WorkspaceSection.MEMORY -> BrainScreen(brain, chat.projects, memoryAnalysis,
+                    memoryReview, { memoryReview = false }, webWorkers, { brainWeb = it }) { project ->
+                    if (!chat.busy && !chat.importing && chat.progress == null) {
+                        chat.selectProject(project)
+                        showChat()
+                    }
+                }
                 WorkspaceSection.PROJECTS -> ProjectWorkspace(
                     chat,
                     pickProject = {
                         showChat()
                         pickProject()
                     },
+                    openBackup = openBackup,
+                    backupEnabled = !chat.busy && !chat.importing && !media.working && !queue.busy,
                     selectProject = { project ->
                         chat.selectProject(project)
                         showChat()
@@ -282,17 +664,149 @@ private fun HelenaWorkspace(
             }
         }
         val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-        if (!expandedBrowser && !keyboardVisible) {
+        if (!expandedBrowser && !keyboardVisible && !labOpen) {
             WorkspaceDock(
                 section, tabsEnabled = !chat.checkingTabs, projectsEnabled = !chat.busy && !chat.importing,
                 select = selectSection
             )
         }
     }
+    brainWeb?.let { request ->
+        if (webWorkers.any { it.id == request.worker.id }) BrainWebDialog(brain, request, openTab = {
+            workspace.tabs().find { it.id == request.worker.tabId }?.let {
+                activitiesOpen = false
+                openMediaTab(it)
+            }
+        }, close = { brainWeb = null })
+    }
+    LaunchedEffect(memoryAnalysis.suggestedDocument) {
+        memoryAnalysis.suggestedDocument?.let {
+            memoryResume = it to MemoryEngine.NATIVE
+            memoryAnalysis.consumeSuggested()
+        }
+    }
+    memoryResume?.let { (doc, engine) ->
+        MemoryEngineDialog(memoryAnalysis.available(), engine, { memoryResume = null },
+            webWorkers = webWorkers, onWeb = { worker -> memoryResume = null; brainWeb = BrainWebRequest(doc, worker) }) { choice, consent, restart ->
+            memoryResume = null
+            memoryAnalysis.start(doc, choice, consent, restart)
+        }
+    }
+    if (taskOpen) {
+        DelegationPanel(
+            queue, chat.project?.id, taskPreset, taskNew, taskSelected,
+            blocked = chat.busy || chat.connectionBusy || chat.progress != null || media.working,
+            candidates = taskCandidates,
+            openWorker = { route ->
+                val member = taskCandidates().firstOrNull { it.employee.id == route.employeeId && it.employee.link == route.link }?.employee
+                if (member != null) {
+                    when (route.link.kind) {
+                        OfficeKind.WEB -> workspace.tabs().firstOrNull { it.id == route.link.target }?.let {
+                            taskOpen = false
+                            openMediaTab(it)
+                        }
+                        OfficeKind.API -> RouteMode.entries.firstOrNull { it.engine?.name == route.link.target }?.let {
+                            if (it.engine in chat.connected) {
+                                taskOpen = false
+                                chat.selectMode(it)
+                            }
+                        }
+                        OfficeKind.LOCAL -> {
+                            taskOpen = false
+                            officeSettings = route.link
+                        }
+                    }
+                }
+            },
+            media = media,
+            onCreated = {
+                if (taskPreset.isNotBlank() && (chat.draft.trim() == taskPreset || delegatedRequest(chat.draft) == taskPreset)) {
+                    chat.updateDraft("")
+                    chat.saveDraft()
+                }
+            },
+            dismiss = { taskOpen = false; taskPreset = "" }
+        )
+    }
+    val latestEmployees by rememberUpdatedState(employees)
+    LaunchedEffect(workspace, chat, media) {
+        var previous = emptyMap<String, OfficeActivity>()
+        snapshotFlow {
+            latestEmployees.associate { member ->
+                val active = officeWork(member.link, chat, media)
+                member.id to (if (active == OfficeActivity.IDLE) delegationActivity(queue.tasks, member.id)
+                    else active)
+            }
+        }.collect { activity ->
+            val events = activity.mapNotNull { (id, next) ->
+                officeActivityEvent(previous[id] ?: OfficeActivity.IDLE, next)?.let { id to it }
+            }.toMap()
+            previous = activity
+            if (events.isNotEmpty()) {
+                updateOffice { team -> team.map { member -> events[member.id]?.let { member.record(it) } ?: member } }
+            }
+        }
+    }
+    if (officeOpen) {
+        val tabs = workspace.tabs()
+        val tabsById = tabs.associateBy(AccountTab::id)
+        val mediaTabIds = media.tabs().map(AccountTab::id).toSet()
+        val sources = tabs.map { officeWebSource(it, it.id in mediaTabIds) } +
+            chat.connected.sortedBy { it.title }.map(::officeApiSource) +
+            chat.localModels.installed.sortedBy { it.title }.map(::officeLocalSource)
+        OfficePanel(
+            employees, sources, { member ->
+                val base = currentOfficeStatus(member, tabsById, browser, chat, media)
+                val activity = delegationActivity(queue.tasks, member.id)
+                if (base.activity == OfficeActivity.IDLE && activity != OfficeActivity.IDLE) base.copy(activity = activity)
+                else base
+            },
+            usage = queue::usageLines,
+            operationBusy = chat.busy || chat.connectionBusy || media.working || chat.progress != null,
+            message = officeMessage,
+            dismiss = { officeOpen = false },
+            add = { source ->
+                val name = source.title.filterNot(Char::isISOControl).take(60).ifBlank { source.provider }
+                val employee = Employee(java.util.UUID.randomUUID().toString(), source.link, name).record(OfficeEvent.ADDED)
+                val added = updateOffice { team ->
+                    if (team.size >= MaxOfficeStaff || team.any { it.link == source.link }) team else team + employee
+                }
+                employee.id.takeIf { added }
+            },
+            save = { employee -> updateOffice { team ->
+                team.map { if (it.id == employee.id) employee.copy(history = it.history).record(OfficeEvent.UPDATED) else it }
+            } },
+            remove = { id -> updateOffice { team -> team.filterNot { it.id == id } } },
+            verifyWeb = { source ->
+                tabsById[source.link.target]?.let { tab ->
+                    scope.launch { browser.checkSessions(listOf(tab)) }
+                }
+            },
+            converseApi = { source ->
+                val route = RouteMode.entries.firstOrNull { it.engine?.name == source.link.target }
+                if (route != null && chat.progress == null && !chat.busy && !chat.connectionBusy) {
+                    updateOffice { team -> team.map { if (it.link == source.link) it.record(OfficeEvent.OPENED) else it } }
+                    chat.selectMode(route)
+                    officeOpen = false
+                }
+            },
+            open = { source ->
+                val tab = tabsById[source.link.target]
+                if (source.link.kind == OfficeKind.WEB && tab != null) {
+                    updateOffice { team -> team.map { if (it.link == source.link) it.record(OfficeEvent.OPENED) else it } }
+                    officeOpen = false
+                    openMediaTab(tab)
+                } else if (source.link.kind != OfficeKind.WEB) {
+                    officeOpen = false
+                    officeSettings = source.link
+                }
+            }
+        )
+    }
     if (mediaDialog) {
         ImageVideoDialog(media.tabs(), dismiss = { mediaDialog = false }) { plan ->
             mediaDialog = false
-            startMedia { plan }
+            mediaTask = scope.launch { media.start(plan, openMediaTab, showChat) }
         }
     }
 }
@@ -322,13 +836,29 @@ private fun WebTabs(
     browser: AccountBrowser,
     expanded: Boolean,
     requestedTab: String?,
+    onTabRequestConsumed: () -> Unit,
+    canUseImage: (AccountTab, PublishedTabDownload) -> Boolean,
+    useImage: (PublishedTabDownload) -> Unit,
     setExpanded: (Boolean) -> Unit
 ) {
     var tabs by remember { mutableStateOf(workspace.tabs()) }
-    var selectedId by remember {
+    var selectedId by rememberSaveable {
         mutableStateOf(tabs.find { it.id == workspace.selectedId }?.id ?: tabs.firstOrNull()?.id)
     }
     val selected = tabs.find { it.id == selectedId }
+    val context = LocalContext.current
+    val quotas = remember(context) { QuotaBook(context.applicationContext) }
+    val quotaScope = rememberCoroutineScope()
+    var quotasOpen by rememberSaveable { mutableStateOf(false) }
+    var refreshingQuota by remember { mutableStateOf(false) }
+    var quotaReadings by remember { mutableStateOf<Map<String, QuotaReading>>(emptyMap()) }
+
+    fun loadQuotas() {
+        quotaReadings = (tabs.map { it.id } + WanQuotaKey).mapNotNull { id ->
+            quotas.last(id)?.let { id to it }
+        }.toMap()
+    }
+
     var creating by rememberSaveable { mutableStateOf(false) }
     var accountListOpen by rememberSaveable { mutableStateOf(false) }
     var emailListOpen by rememberSaveable { mutableStateOf(false) }
@@ -339,7 +869,10 @@ private fun WebTabs(
     val tabScroll = rememberLazyListState()
 
     LaunchedEffect(requestedTab) {
-        if (requestedTab != null && tabs.any { it.id == requestedTab }) selectedId = requestedTab
+        if (requestedTab != null) {
+            if (tabs.any { it.id == requestedTab }) selectedId = requestedTab
+            onTabRequestConsumed()
+        }
     }
 
     fun selectAccount(id: String, emails: List<String>? = null) {
@@ -348,7 +881,13 @@ private fun WebTabs(
         workspace.save(tabs, selectedId, emails = emails)
     }
 
-    SideEffect { if (workspace.selectedId != selectedId) workspace.save(tabs, selectedId) }
+    SideEffect {
+        if (selected == null && tabs.isNotEmpty()) {
+            selectedId = tabs.find { it.id == workspace.selectedId }?.id ?: tabs.first().id
+        } else {
+            workspace.selectTab(selectedId)
+        }
+    }
     val selectedStatus = selected?.let { browser.state(it.id) }
     val canReturnToSite = selectedStatus?.blocked != null || selectedStatus?.signInRecovery != null
     BackHandler(enabled = accountListOpen || expanded || selectedStatus?.canGoBack == true || canReturnToSite) {
@@ -384,7 +923,7 @@ private fun WebTabs(
             }
             if (tabs.isNotEmpty()) {
                 Surface(
-                    color = Panel, shape = RoundedCornerShape(14.dp),
+                    color = Panel, shape = RoundedCornerShape(22.dp),
                     modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 4.dp)
                 ) {
                     LazyRow(
@@ -397,7 +936,7 @@ private fun WebTabs(
                             val active = tab.id == selectedId
                             Row(
                                 Modifier.widthIn(max = 210.dp).heightIn(min = 40.dp)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(18.dp))
                                     .background(if (active) Selected else Panel)
                                     .selectable(active, role = Role.Tab, onClick = {
                                         selectAccount(tab.id)
@@ -479,6 +1018,11 @@ private fun WebTabs(
                                     accountListOpen = true
                                 })
                             }
+                            DropdownMenuItem(text = { Text("Cotas das abas") }, onClick = {
+                                menuOpen = false
+                                loadQuotas()
+                                quotasOpen = true
+                            })
                             selected.email?.let { email ->
                                 val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
                                 DropdownMenuItem(text = { Text("Copiar e-mail da aba") }, onClick = {
@@ -486,6 +1030,10 @@ private fun WebTabs(
                                     clipboard?.setPrimaryClip(ClipData.newPlainText("E-mail da aba", email))
                                 })
                             }
+                            DropdownMenuItem(text = {
+                                Text(if (browser.supportsProfiles) "WebView com perfis isolados" else "WebView sem perfis isolados")
+                            }, enabled = false, onClick = {})
+                            DropdownMenuItem(text = { Text(browser.webViewDescription()) }, enabled = false, onClick = {})
                             if (embedded) {
                                 DropdownMenuItem(
                                     text = { Text("Recarregar página") },
@@ -521,7 +1069,13 @@ private fun WebTabs(
                 if (embedded) {
                     key(selected.id) {
                         val blocked = status.blocked
-                        if (blocked != null) {
+                        if (status.profileFailed) {
+                            AccessPanel(
+                                "Perfil da aba indisponível",
+                                "O WebView não conseguiu iniciar este perfil. Reinicie o laCreme ou atualize o provedor WebView. A sessão do navegador externo é separada.",
+                                "Abrir no navegador"
+                            ) { browser.openProviderInBrowser(selected) }
+                        } else if (blocked != null) {
                             BrowserBlockedPanel(
                                 tab = selected,
                                 blocked = blocked,
@@ -530,6 +1084,16 @@ private fun WebTabs(
                             )
                         } else {
                             if (status.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                            if (status.loginInterrupted) {
+                                Row(Modifier.padding(horizontal = 8.dp)) {
+                                    TextButton(onClick = { browser.startInternalLogin(selected) }) {
+                                        Text("Iniciar novo login")
+                                    }
+                                    TextButton(onClick = { browser.returnToService(selected) }) {
+                                        Text("Abrir site")
+                                    }
+                                }
+                            }
                             if (status.signInRecovery == null && selected.provider == Provider.CHATGPT &&
                                 status.host in setOf("auth.openai.com", "auth0.openai.com")
                             ) {
@@ -538,10 +1102,23 @@ private fun WebTabs(
                                     Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                     color = Muted, style = MaterialTheme.typography.bodySmall
                                 )
+                                if (android.os.Build.VERSION.SDK_INT >= 32) {
+                                    TextButton(onClick = browser::openGmailAlongside) { Text("Gmail ao lado") }
+                                }
                             }
                             status.notice?.let { notice ->
                                 Text(
                                     notice, Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    color = Muted, style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                            if (status.federatedHost != null) {
+                                TextButton(onClick = { browser.openProviderInBrowser(selected) }) {
+                                    Text("Entrar com ${externalIdentityName(status.federatedHost)} no navegador")
+                                }
+                                Text(
+                                    "Escolha o método de entrada no site. Use Voltar para retornar à aba. A sessão externa fica separada.",
+                                    Modifier.padding(horizontal = 12.dp),
                                     color = Muted, style = MaterialTheme.typography.bodySmall
                                 )
                             }
@@ -562,6 +1139,13 @@ private fun WebTabs(
                                 }
                             }
                         }
+                        browser.downloadNote(selected.id)?.let { download ->
+                            val image = download.saved?.takeIf { canUseImage(selected, it) }
+                            DownloadStatusBar(
+                                download,
+                                useImage = image?.let { saved -> { useImage(saved) } }
+                            ) { browser.dismissDownload(selected.id) }
+                        }
                     }
                 } else if (selected.provider.embeddedHosts.isEmpty()) {
                     AccessPanel(
@@ -570,11 +1154,11 @@ private fun WebTabs(
                         "Abrir site no navegador"
                     ) { browser.openInBrowser(selected.home) }
                 } else {
-                    Text(
-                        "Atualize o Android System WebView para usar perfis separados nesta aba.",
-                        Modifier.padding(16.dp),
-                        color = Muted
-                    )
+                    AccessPanel(
+                        "Perfis isolados indisponíveis",
+                        "${browser.webViewDescription()}\nAtualize o Android System WebView para usar sessões separadas. O navegador externo usa a própria sessão.",
+                        "Abrir no navegador"
+                    ) { browser.openProviderInBrowser(selected) }
                 }
             }
         }
@@ -598,6 +1182,22 @@ private fun WebTabs(
         }
     }
 
+    if (quotasOpen) {
+        TabQuotaDialog(tabs, selected, browser.supportsProfiles, quotaReadings, refreshingQuota, refresh = {
+            val tab = selected ?: return@TabQuotaDialog
+            refreshingQuota = true
+            quotaScope.launch {
+                try {
+                    val reading = browser.inspectQuota(tab)
+                        ?: QuotaReading(null, "Página indisponível para consulta. Abra a conta e tente novamente.")
+                    quotas.record(tab.id, reading)
+                    loadQuotas()
+                } finally {
+                    refreshingQuota = false
+                }
+            }
+        }, close = { quotasOpen = false })
+    }
     if (emailListOpen) {
         SavedWebEmailDialog(
             emails = savedEmails,
@@ -667,6 +1267,7 @@ private fun WebTabs(
                     if (selectedId == tab.id) selectedId = tabs.getOrNull(index)?.id ?: tabs.lastOrNull()?.id
                     workspace.save(tabs, selectedId, removed = tab.profile)
                     setExpanded(false)
+                    quotas.forget(tab.id)
                     browser.drop(tab.id)
                     if (browser.deleteProfile(tab.profile)) workspace.forgetRemoved(tab.profile)
                     removing = null
@@ -674,6 +1275,37 @@ private fun WebTabs(
             },
             dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancelar") } }
         )
+    }
+}
+
+@Composable
+private fun DownloadStatusBar(download: DownloadNotice, useImage: (() -> Unit)?, dismiss: () -> Unit) {
+    val failed = download.phase == DownloadPhase.FAILED
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = if (failed) MaterialTheme.colorScheme.errorContainer else Selected
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
+            Text(
+                text = download.message,
+                modifier = if (download.percent == null) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (failed) MaterialTheme.colorScheme.onErrorContainer else Ink,
+                fontWeight = FontWeight.Medium
+            )
+            if (download.running) {
+                val progress = download.percent
+                if (progress == null) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 6.dp))
+                else LinearProgressIndicator(progress = { progress / 100f }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    download.retry?.let { retry -> TextButton(onClick = retry) { Text("Tentar de novo") } }
+                    useImage?.let { action -> TextButton(onClick = action) { Text("Usar no fluxo") } }
+                    TextButton(onClick = dismiss) { Text("Fechar") }
+                }
+            }
+        }
     }
 }
 

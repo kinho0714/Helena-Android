@@ -7,7 +7,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.nio.ByteBuffer
 import java.util.UUID
 
 internal data class ProjectDocument(val id: String, val title: String)
@@ -29,11 +28,11 @@ internal class ProjectStore(private val context: Context) {
         index.edit().putString("active", project?.id).apply()
     }
 
-    fun read(project: ProjectDocument): String = documentFile(project.id).readText()
+    fun read(project: ProjectDocument): String = documentFile(project.id).readText().removePrefix("\uFEFF")
 
+    @Synchronized
     fun importMarkdown(uri: Uri): ProjectDocument {
         val existing = list()
-        require(existing.size < 30) { "A Helena comporta até 30 documentos de projeto." }
         val resolver = context.contentResolver
         val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { result ->
             if (result.moveToFirst()) result.getString(0) else null
@@ -47,13 +46,20 @@ internal class ProjectStore(private val context: Context) {
             while (true) {
                 val length = source.read(buffer)
                 if (length < 0) break
-                require(result.size() + length <= 512 * 1024) { "O arquivo Markdown deve ter até 512 KB." }
+                require(result.size() + length <= MaxProjectBytes) { "O arquivo Markdown deve ter até 512 KB." }
                 result.write(buffer, 0, length)
             }
             result.toByteArray()
         } ?: error("O Android não conseguiu abrir esse arquivo.")
-        val text = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString().removePrefix("\uFEFF")
-        require(text.isNotBlank() && '\u0000' !in text) { "O arquivo precisa conter texto Markdown." }
+        val source = inspectBrainMarkdown(bytes)
+        val duplicate = existing.firstOrNull { project ->
+            val old = documentFile(project.id)
+            old.isFile && runCatching {
+                inspectBrainMarkdown(readBrainBytes(old, MaxProjectBytes)).contentHash == source.contentHash
+            }.getOrDefault(false)
+        }
+        if (duplicate != null) return duplicate
+        require(existing.size < MaxProjectDocuments) { "A Helena comporta até 30 documentos de projeto." }
 
         val baseTitle = name.substringBeforeLast('.').trim().take(96).ifBlank { "Projeto" }
         val titles = existing.map(ProjectDocument::title).toSet()
@@ -62,16 +68,86 @@ internal class ProjectStore(private val context: Context) {
         val project = ProjectDocument(UUID.randomUUID().toString(), title)
         check(directory.isDirectory || directory.mkdirs())
         val file = documentFile(project.id)
-        file.writeText(text)
-        val items = JSONArray()
-        (existing + project).forEach { item ->
-            items.put(JSONObject().put("id", item.id).put("title", item.title))
-        }
-        if (!index.edit().putString("items", items.toString()).commit()) {
+        file.writeBytes(bytes)
+        try {
+            saveIndex(existing + project)
+        } catch (error: Exception) {
             file.delete()
-            error("Não foi possível guardar o projeto.")
+            throw error
         }
         return project
+    }
+
+    @Synchronized
+    fun portableProjects(): List<PortableProject> =
+        list().map { PortableProject(it.id, it.title, documentFile(it.id)) }
+
+    @Synchronized
+    fun mergePortableProjects(incoming: List<PortableProject>): Int {
+        val existing = list()
+        val seen = existing.mapNotNull { project ->
+            documentFile(project.id).takeIf(File::isFile)?.let { sha256File(it) }
+        }.toMutableSet()
+        val unsaved = incoming.filter { seen.add(sha256File(it.file)) }
+        require(existing.size + unsaved.size <= MaxProjectDocuments) {
+            "Os projetos importados excederiam o limite de 30."
+        }
+        if (unsaved.isEmpty()) return 0
+        check(directory.isDirectory || directory.mkdirs())
+        val merged = existing.toMutableList()
+        val written = mutableListOf<File>()
+        try {
+            for (document in unsaved) {
+                val used = merged.map(ProjectDocument::title).toSet()
+                val title = if (document.title !in used) document.title else (2..merged.size + 2)
+                    .map { "${document.title.take(96)} ($it)" }.first { it !in used }
+                val retained = merged.none { it.id == document.id } && !documentFile(document.id).exists()
+                val copy = ProjectDocument(if (retained) document.id else UUID.randomUUID().toString(), title)
+                val file = documentFile(copy.id)
+                written += file
+                document.file.copyTo(file)
+                merged += copy
+            }
+            saveIndex(merged)
+        } catch (error: Exception) {
+            written.forEach(File::delete)
+            throw error
+        }
+        return unsaved.size
+    }
+
+    @Synchronized
+    fun projectBindings(incoming: List<PortableProject>): Map<String, String> {
+        val local = portableProjects().filter { it.file.isFile }.map { it to sha256File(it.file) }
+        return incoming.mapNotNull { incomingProject ->
+            val digest = sha256File(incomingProject.file)
+            val target = local.firstOrNull { (project, hash) -> project.id == incomingProject.id && hash == digest }
+                ?: local.firstOrNull { (_, hash) -> hash == digest }
+            target?.let { incomingProject.id to it.first.id }
+        }.toMap()
+    }
+
+    fun originalForMemory(legacyId: String?, digest: String): File {
+        require(validBrainHash(digest))
+        val existing = legacyId?.let(::documentFile)
+        return if (existing?.isFile == true && brainDigest(readBrainBytes(existing, MaxProjectBytes)) == digest) existing
+        else File(directory, "brain-originals/$digest.md")
+    }
+
+    fun keepMemoryOriginal(digest: String, bytes: ByteArray) {
+        require(validBrainHash(digest) && brainDigest(bytes) == digest)
+        val file = originalForMemory(null, digest)
+        if (!file.isFile || !runCatching { brainDigest(readBrainBytes(file, MaxProjectBytes)) == digest }
+                .getOrDefault(false)) writeBrainFile(file, bytes)
+    }
+
+    private fun saveIndex(projects: List<ProjectDocument>) {
+        val items = JSONArray(projects.map { JSONObject().put("id", it.id).put("title", it.title) })
+        val previous = index.getString("items", null)
+        if (!index.edit().putString("items", items.toString()).commit()) {
+            index.edit().putString("items", previous).commit()
+            error("Não foi possível guardar o índice de projetos.")
+        }
     }
 
     private fun documentFile(id: String) = File(directory, "${UUID.fromString(id)}.md")

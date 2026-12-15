@@ -1,8 +1,13 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="48dp" android:height="48dp"
-    android:viewportWidth="48" android:viewportHeight="48">
-    <path android:fillColor="#C7A2F0"
-        android:pathData="M7,30 C13,30 15,27 16,20 L18,8 H25 L22,22 C20,33 15,38 7,38 Z" />
-    <path android:fillColor="#B4BFFA"
-        android:pathData="M28,18 C31,14 37,13 42,16 L39,22 C36,20 33,21 31,24 C29,28 30,32 34,32 C36,32 38,31 40,29 L43,34 C40,37 36,39 32,39 C24,39 21,32 24,25 C25,22 26,20 28,18 Z" />
+    android:viewportWidth="52" android:viewportHeight="52">
+    <!-- Monograma lC no próprio viewport: L em lavanda, C em periwinkle, traçado contínuo. -->
+    <group android:translateX="-36" android:translateY="-24">
+        <path android:pathData="M42,30 V70 H66"
+            android:strokeColor="#C7A2F0" android:strokeWidth="8"
+            android:strokeLineCap="round" android:strokeLineJoin="round" />
+        <path android:pathData="M77.9,40.1 A14,14 0 1 0 77.9,59.9"
+            android:strokeColor="#B4BFFA" android:strokeWidth="8"
+            android:strokeLineCap="round" />
+    </group>
 </vector>
