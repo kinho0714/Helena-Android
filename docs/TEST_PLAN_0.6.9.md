@@ -1,0 +1,12 @@
+# Checklist físico da laCreme 0.6.9 no Galaxy A14
+
+1. Na 0.6.8 oficial, anote dois funcionários, perfis, projetos e contas ativas. Exporte o backup v2. Instale a 0.6.9 sobre a anterior com **Atualizar**. Confira nome, equipe, abas, projetos, Markdown, configurações das APIs e sessões.
+2. Em **Equipe da Helena**, ative atribuições e permissões. Crie um pedido simples com **+ → Delegar à equipe**. Confira o motivo da escolha e o texto enviado. Execute com um modelo gratuito ou local já autorizado. O cartão deve exibir um resultado e o nome do funcionário.
+3. Repita escolhendo manualmente outro funcionário compatível. Revogue a permissão ou mude o modelo depois de aprovar e antes de executar. Confira que a etapa pede revisão da atribuição.
+4. Envie um plano com linhas **Imagem: arte vertical da lata**, **Legenda: uma frase para o anúncio**, **Vídeo: aproxime a câmera mantendo a lata estável**. Confira que a etapa de vídeo aguarda a imagem. Use abas identificáveis e registre a imagem no passo correspondente. Exporte e anexe no vídeo o arquivo identificado pela tarefa. Confira os três resultados no chat.
+5. Pause antes de uma etapa, force a parada do app e reabra. Continue o trabalho e confira que as etapas concluídas foram mantidas. Repita durante uma chamada que perdeu a rede. Se o envio tiver ficado incerto, confira na origem e registre o resultado em **Assumir manualmente** ou cancele.
+6. Se a API informar HTTP 429 durante o uso normal, verifique a espera e a retomada após o prazo. Use uma integração de teste já autorizada para validar custo e disponibilidade.
+7. Reabra a conversa de uma aba pelo painel. Compare duas contas distintas dentro do app, saia de uma e confira a outra. Repita o retorno do Gmail com OTP, bloqueio de tela e uso dos Recentes.
+8. Baixe PNG, MP4, ZIP e APK no fluxo existente. Teste barra, bytes, toques repetidos e rede interrompida. Execute o fluxo Imagem → Vídeo legado e teste a reaplicação assistida de arquivos.
+9. Compare chat, menu, barra inferior, teclado e abas com a 0.6.8. Abra muitas abas, navegue até a equipe e registre recargas ou travamentos. Se tiver ADB, compare `adb shell dumpsys meminfo br.com.helena.mobile.preview` com cenários idênticos, antes e depois da atualização.
+10. Importe um ZIP v2 em um ambiente separado de teste. Confira os vínculos restaurados e as permissões desativadas. Mantenha a 0.7.0 aguardando validação.

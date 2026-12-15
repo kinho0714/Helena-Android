@@ -10,8 +10,10 @@ internal enum class Engine(
         Regex("""\b(?:chatgpt|openai|gpt(?:-[\w.]+)?)\b""", RegexOption.IGNORE_CASE)),
     CLAUDE("Claude", "claude-haiku-5-5", "https://platform.claude.com/settings/keys",
         Regex("""\b(?:claude|anthropic)\b""", RegexOption.IGNORE_CASE)),
-    GEMINI("Gemini", "gemini-3.5-flash-lite", "https://aistudio.google.com/api-keys",
-        Regex("""\bgemini\b""", RegexOption.IGNORE_CASE))
+    GEMINI("Gemini", DefaultGeminiTextModel, "https://aistudio.google.com/api-keys",
+        Regex("""\bgemini\b""", RegexOption.IGNORE_CASE)),
+    OPENROUTER("OpenRouter", "openrouter/free", "https://openrouter.ai/settings/keys",
+        Regex("""\bopenrouter\b""", RegexOption.IGNORE_CASE))
 }
 
 internal enum class RouteMode(val title: String, val engine: Engine? = null) {
@@ -19,7 +21,8 @@ internal enum class RouteMode(val title: String, val engine: Engine? = null) {
     COMPARE("Comparar IAs"),
     OPENAI("OpenAI", Engine.OPENAI),
     CLAUDE("Claude", Engine.CLAUDE),
-    GEMINI("Gemini", Engine.GEMINI)
+    GEMINI("Gemini", Engine.GEMINI),
+    OPENROUTER("OpenRouter", Engine.OPENROUTER)
 }
 
 internal enum class StepKind { ANSWER, SEQUENCE, INDEPENDENT, SYNTHESIS }
@@ -29,7 +32,8 @@ internal fun chatPlan(
     text: String,
     mode: RouteMode,
     connected: Set<Engine>,
-    previous: Engine?
+    previous: Engine?,
+    order: List<Engine> = Engine.entries.toList()
 ): List<ChatStep> {
     mode.engine?.let { return listOf(ChatStep(it, StepKind.ANSWER)) }
     val named = Engine.entries.mapNotNull { engine ->
@@ -42,9 +46,9 @@ internal fun chatPlan(
         Regex("""\b(?:compare|comparar|comparação|contraste)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text))
     val selected = when {
         named.isNotEmpty() -> named
-        compare || useAll -> Engine.entries.filter { it in connected }
+        compare || useAll -> order.filter { it in connected }
         previous in connected -> listOfNotNull(previous)
-        else -> Engine.entries.filter { it in connected }.take(1)
+        else -> order.filter { it in connected }.take(1)
     }
     return when {
         selected.size < 2 -> selected.map { ChatStep(it, StepKind.ANSWER) }

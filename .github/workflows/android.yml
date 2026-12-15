@@ -1,0 +1,64 @@
+name: Android Preview
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - master
+      - 'integracao/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  public-audit:
+    uses: ./.github/workflows/public-audit.yml
+
+  android:
+    needs: public-audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Instalar Android SDK 35
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Compilar, testar e executar lint
+        run: |
+          unset LACREME_SIGNING_STORE LACREME_SIGNING_ALIAS LACREME_SIGNING_STORE_PASSWORD LACREME_SIGNING_KEY_PASSWORD
+          bash ./gradlew -PhelenaPreview=true --console=plain --no-daemon --no-configuration-cache \
+            :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+          node tools/test-tab-downloads.js
+      - name: Verificar identidade de desenvolvimento
+        run: |
+          build_tools="$ANDROID_HOME/build-tools/35.0.0"
+          apk="app/build/outputs/apk/debug/app-debug.apk"
+          badging="$("$build_tools/aapt" dump badging "$apk")"
+          grep -F "package: name='br.com.helena.mobile.preview.dev'" <<<"$badging"
+          grep -x 'application-debuggable' <<<"$badging"
+          "$build_tools/apksigner" verify "$apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lacreme-preview-dev
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: verificacoes-android
+          path: |
+            app/build/test-results/testDebugUnitTest/
+            app/build/reports/lint-results-debug.*
+          if-no-files-found: ignore
+          retention-days: 7

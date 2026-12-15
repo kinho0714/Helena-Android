@@ -1,0 +1,11 @@
+# Checklist físico da laCreme 0.7.0
+
+1. Na 0.6.9 assinada, confirme as contas em duas abas, equipe, chave configurada, um projeto Markdown, uma tarefa encerrada e uma tarefa aguardando intervenção. Salve um backup v2. Abra o APK 0.7.0 e toque em **Atualizar**. Confira os itens anteriores.
+2. Abra **Memória**. Em Projetos e Documentos, localize o projeto antigo e abra seu original. Reabra o app. Confirme que o mesmo projeto e o mesmo documento aparecem uma vez na Memória e seguem acessíveis na Helena.
+3. Em modo avião, crie uma decisão e uma tecnologia. Edite um título, adicione uma relação com motivo e consulte os dois sentidos pelos detalhes. Verifique confirmação de exclusão e histórico.
+4. Importe um .md e um .markdown, um deles com BOM ou quebras CRLF. Inclua título, seção e um bloco de código com um título aparente. Associe a um projeto. Importe novamente com outro nome. Verifique que a cópia original continua disponível e que a biblioteca não duplicou o documento. No histórico, use o filtro de importações.
+5. Pesquise um trecho do fim do documento e uma palavra com acento. Abra o conteúdo pelo grafo, use zoom e arraste, recentralize e alterne o filtro e a página de conexões. Teste com fonte ampliada e com muitas relações.
+6. Exporte o ZIP da Memória. Confira o manifesto, o Markdown, o JSON e os bytes dos originais. Edite um nó no aparelho e importe o ZIP duas vezes. Confira a preservação da edição local e a ausência de duplicatas. Repita com o backup integrado v3 em um perfil de testes e com o v2 anterior.
+7. No chat, abra Equipe e Tarefas pelos botões visíveis. Confira funcionários, permissões, uso por funcionário e andamento anterior. Faça uma delegação de texto com autorização e interrompa uma etapa. Confira a recuperação sem reenvio incerto.
+8. Alterne entre duas contas isoladas, troque para o Gmail durante o OTP e teste voltar. Baixe PNG, ZIP, APK e MP4, com um toque e depois repetindo toques. Confirme arquivo, progresso e retorno à aba.
+9. Compare fluidez e memória com a 0.6.9 no A14 sob as mesmas condições. Use, se tiver ADB, `adb shell dumpsys meminfo br.com.helena.mobile.preview`. Registre também tamanho da memória de teste, quantidade de abas e fonte configurada. A 0.7.1 depende da sua validação.

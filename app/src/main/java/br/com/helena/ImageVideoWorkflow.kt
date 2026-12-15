@@ -20,8 +20,17 @@ internal class ImageVideoWorkflow(
     private val workspace: Workspace,
     private val browser: AccountBrowser
 ) {
+    private val quotas = QuotaBook(context)
     private val preferences = context.getSharedPreferences("image-video", Context.MODE_PRIVATE)
     var job by mutableStateOf(preferences.getString("job", null)?.let { runCatching { ImageVideoJob.read(it) }.getOrNull() })
+        private set
+    var pendingRequest by mutableStateOf(preferences.getString("pending-request", null)?.let {
+        runCatching { PendingMediaRequest.read(it) }.getOrNull()
+    })
+        private set
+    val hasPendingTask: Boolean get() = pendingRequest != null ||
+        job?.let { it.step != ImageVideoStep.DONE } == true
+    var activeWebTab by mutableStateOf<String?>(null)
         private set
     var working by mutableStateOf(false)
         private set
@@ -34,16 +43,74 @@ internal class ImageVideoWorkflow(
         it.provider == Provider.CHATGPT && it.usesInternalBrowser(browser.supportsProfiles)
     }
 
-    suspend fun start(plan: suspend () -> ImageVideoPlan, showTab: (AccountTab) -> Unit, showChat: () -> Unit) {
+    suspend fun start(plan: ImageVideoPlan, showTab: (AccountTab) -> Unit, showChat: () -> Unit) {
         operate(showChat) {
-            status = "Preparando o pedido…"
-            save(ImageVideoJob(plan()))
+            requireNewTask()
+            save(ImageVideoJob(plan))
             execute(showTab)
         }
     }
 
-    suspend fun resume(showTab: (AccountTab) -> Unit, showChat: () -> Unit) {
-        operate(showChat) { execute(showTab) }
+    suspend fun startRequest(
+        prompt: String, plan: suspend (String) -> PlannedMedia, showTab: (AccountTab) -> Unit, showChat: () -> Unit
+    ) {
+        operate(showChat) {
+            requireNewTask()
+            if (containsCredential(prompt)) throw ApiFailure("Remova senhas, códigos ou chaves do pedido antes de continuar.")
+            val request = PendingMediaRequest(java.util.UUID.randomUUID().toString(), prompt)
+            withContext(NonCancellable) {
+                withContext(Dispatchers.IO) {
+                    check(preferences.edit().putString("pending-request", request.toJson()).commit())
+                }
+                pendingRequest = request
+            }
+            planPending(request, plan)
+            execute(showTab)
+        }
+    }
+
+    private fun requireNewTask() {
+        if (hasPendingTask) throw ApiFailure("Retome ou encerre a tarefa aberta antes de iniciar outra.")
+    }
+
+    private suspend fun planPending(request: PendingMediaRequest, plan: suspend (String) -> PlannedMedia) {
+        status = "Interpretando a solicitação…"
+        val result = plan(request.prompt)
+        status = "Organizando as etapas…"
+        save(ImageVideoJob(result.plan, id = request.id, planner = result.engine, plannerModel = result.model))
+    }
+
+    suspend fun resume(plan: suspend (String) -> PlannedMedia, showTab: (AccountTab) -> Unit, showChat: () -> Unit) {
+        operate(showChat) {
+            status = "Retomando tarefa…"
+            pendingRequest?.let { planPending(it, plan) }
+            execute(showTab)
+        }
+    }
+
+    suspend fun endTask(showChat: () -> Unit) {
+        operate(showChat) {
+            withContext(NonCancellable) {
+                val keepResult = pendingRequest != null && job?.step == ImageVideoStep.DONE
+                withContext(Dispatchers.IO) {
+                    val edit = preferences.edit().remove("pending-request")
+                    if (!keepResult) edit.remove("job")
+                    check(edit.commit())
+                }
+                if (!keepResult) job = null
+                pendingRequest = null
+            }
+        }
+    }
+
+    suspend fun switchToWan(showChat: () -> Unit) {
+        val current = job ?: return
+        if (current.plan.wan || current.step == ImageVideoStep.DONE || savedImage() == null) return
+        operate(showChat) {
+            val next = current.copy(plan = current.plan.copy(wan = true), step = ImageVideoStep.VIDEO_REQUEST)
+            save(next)
+            executeWan(next)
+        }
     }
 
     private suspend fun operate(showChat: () -> Unit, block: suspend () -> Unit) {
@@ -59,6 +126,7 @@ internal class ImageVideoWorkflow(
         } catch (_: Exception) {
             error = "Não consegui concluir a etapa. Seu progresso foi mantido."
         } finally {
+            activeWebTab = null
             working = false
             status = null
             showChat()
@@ -70,42 +138,111 @@ internal class ImageVideoWorkflow(
         if (current.step == ImageVideoStep.DONE) return
         val available = tabs()
         val source = available.firstOrNull { it.id == current.plan.source }
-        val destination = available.firstOrNull { it.id == current.plan.destination }
-            ?: throw ApiFailure("A aba de vídeo não está disponível. Abra duas abas internas do ChatGPT.")
-        if (source?.id == destination.id) throw ApiFailure("Escolha duas abas diferentes.")
-        if (current.step == ImageVideoStep.IMAGE_REQUEST || current.step == ImageVideoStep.IMAGE_WAIT) {
+        if (current.step in setOf(ImageVideoStep.IMAGE_REQUEST, ImageVideoStep.IMAGE_SUBMIT, ImageVideoStep.IMAGE_WAIT)) {
             val imageTab = source ?: throw ApiFailure("A aba da imagem foi removida. Você ainda pode escolher uma imagem.")
-            status = "Gerando imagem em ${imageTab.label}…"
+            status = "Abrindo a aba ${imageTab.label}…"
+            activeWebTab = imageTab.id
             showTab(imageTab)
             if (current.step == ImageVideoStep.IMAGE_REQUEST) {
                 browser.prepareMediaConversation(imageTab)
                 current = send(imageTab, current, video = false)
-            }
+            } else current.imageConversation?.let { browser.prepareMediaConversation(imageTab, it) }
             val mime = saveResult(imageTab, current, video = false)
-            current = current.copy(step = ImageVideoStep.VIDEO_REQUEST, imageType = mime)
+            status = "Validando imagem salva…"
+            val digest = validateTaskFile(mediaFile(current, mime, video = false), mime, ImageLimit)
+            current = checkNotNull(job).copy(step = if (current.plan.imageOnly) ImageVideoStep.DONE else ImageVideoStep.VIDEO_REQUEST, imageType = mime, imageDigest = digest)
             save(current)
         }
 
+        activeWebTab = null
+        if (current.plan.imageOnly) return
+        if (current.plan.wan) {
+            executeWan(current)
+            return
+        }
+
+        val destination = available.firstOrNull { it.id == current.plan.destination }
+            ?: throw ApiFailure("A aba do vídeo não está disponível. A imagem está salva e pode ser usada no Wan.")
+        if (source?.id == destination.id) throw ApiFailure("Escolha duas abas diferentes.")
+        activeWebTab = destination.id
         showTab(destination)
         if (current.step == ImageVideoStep.VIDEO_REQUEST) {
             status = "Anexando a imagem em ${destination.label}…"
             val mime = current.imageType ?: throw ApiFailure("Escolha a imagem para anexar na segunda aba.")
             val image = mediaFile(current, mime, video = false)
-            if (!image.isFile) throw ApiFailure("A imagem salva não está disponível. Escolha o arquivo para continuar.")
+            validateTaskFile(image, mime, ImageLimit, current.imageDigest)
             browser.prepareMediaConversation(destination)
             sendImage(destination, image, mime)
             current = send(destination, current, video = true)
-        }
+        } else current.videoConversation?.let { browser.prepareMediaConversation(destination, it) }
 
-        status = "Aguardando o vídeo em ${destination.label}…"
         val mime = saveResult(destination, current, video = true)
-        save(current.copy(step = ImageVideoStep.DONE, videoType = mime))
+        status = "Validando vídeo salvo…"
+        val digest = validateTaskFile(mediaFile(current, mime, video = true), mime, VideoLimit)
+        save(checkNotNull(job).copy(step = ImageVideoStep.DONE, videoType = mime, videoDigest = digest))
     }
 
-    private suspend fun await(tab: AccountTab, script: String, timeout: Long, expired: String): String {
+    private suspend fun executeWan(initial: ImageVideoJob) {
+        var current = initial
+        val mime = current.imageType ?: throw ApiFailure("A imagem ainda não está salva.")
+        val image = mediaFile(current, mime, video = false)
+        validateTaskFile(image, mime, ImageLimit, current.imageDigest)
+        val clip = File(image.parentFile, "wan-original.mp4")
+        if (!clip.isFile) {
+            try {
+                if (current.wanEvent == null) {
+                    if (!current.maySubmitWan()) throw ApiFailure(
+                        "O envio ao Wan ficou sem confirmação. Verifique o resultado antes de encerrar e iniciar outra tarefa."
+                    )
+                    status = "Enviando a imagem ao Wan 2.2…"
+                    val event = WanVideo.submit(
+                        image, mime, "${current.plan.videoPrompt} Preserve the reference composition, shapes and readable lettering. " +
+                            "Keep movement smooth. Do not add any playback controls or interface overlays."
+                    ) {
+                        current = current.copy(wanDispatchUnconfirmed = true)
+                        save(current)
+                    }
+                    current = current.copy(step = ImageVideoStep.VIDEO_WAIT, wanEvent = event, wanDispatchUnconfirmed = false)
+                    save(current)
+                }
+                status = "Aguardando o Wan 2.2 gratuito…"
+                WanVideo.download(checkNotNull(current.wanEvent), clip)
+                quotas.record(WanQuotaKey, QuotaReading(null, "Última geração concluída · saldo não informado"))
+            } catch (rejected: WanRejected) {
+                if (current.wanEvent != null || current.wanDispatchUnconfirmed) {
+                    save(current.copy(step = ImageVideoStep.VIDEO_REQUEST, wanEvent = null, wanDispatchUnconfirmed = false))
+                }
+                if (rejected.quota) {
+                    quotas.record(WanQuotaKey, QuotaReading(true, "Limite ou cota sinalizada pelo Space · saldo não informado"))
+                    throw ApiFailure("O Wan sinalizou um limite na fila gratuita. A imagem continua salva.")
+                }
+                throw ApiFailure("O Wan não concluiu a geração. A imagem continua salva.")
+            } catch (_: java.net.SocketTimeoutException) {
+                throw ApiFailure("O Wan demorou para responder. Retome para continuar com a imagem salva.")
+            }
+        }
+        validateTaskFile(clip, "video/mp4", VideoLimit)
+        status = "Completando os 10 segundos com a tela final…"
+        val output = mediaFile(current, "video/mp4", video = true)
+        try {
+            if (!output.isFile) completeWanClip(context, clip, image, output)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            throw ApiFailure("O clipe do Wan foi salvo, mas a montagem local falhou. Retome para tentar a montagem sem gerar de novo.")
+        }
+        val digest = validateTaskFile(output, "video/mp4", VideoLimit)
+        save(current.copy(step = ImageVideoStep.DONE, videoType = "video/mp4", videoDigest = digest))
+    }
+
+    private suspend fun await(
+        tab: AccountTab, script: String, timeout: Long, expired: String,
+        onPosted: (suspend () -> Unit)? = null
+    ): String {
         return withTimeoutOrNull(timeout) {
             var result = browser.runMediaScript(tab, script)
-            while (result == "wait") {
+            while (result == "wait" || result == "posted") {
+                if (result == "posted") onPosted?.invoke()
                 delay(350)
                 result = browser.runMediaScript(tab, script)
             }
@@ -122,20 +259,24 @@ internal class ImageVideoWorkflow(
 
     private suspend fun send(tab: AccountTab, job: ImageVideoJob, video: Boolean): ImageVideoJob {
         val prompt = job.plan.promptFor(video)
-        val waiting = if (video) ImageVideoStep.VIDEO_WAIT else ImageVideoStep.IMAGE_WAIT
-        if (await(tab, MediaScripts.send(prompt), 20000L,
-                "O campo de envio não ficou pronto na aba ${tab.label}. Confira a aba e retome.") != "ready"
-        ) throw ApiFailure("O campo de envio não ficou pronto.")
-        val current = job.copy(step = waiting)
-        save(current)
-        val submitted = withTimeoutOrNull(8000L) { browser.runMediaScript(tab, MediaScripts.send(prompt, submit = true)) }
-        if (submitted == null) throw ApiFailure("Não consegui confirmar o envio. Confira a aba antes de retomar.")
-        if (submitted != "sent") {
+        status = "Preenchendo o pedido em ${tab.label}…"
+        await(tab, MediaScripts.send(prompt), 45000L,
+            "O campo de envio não ficou pronto na aba ${tab.label}. Confira a aba e retome.")
+        status = "Enviando o pedido em ${tab.label}…"
+        val pending = if (video) job.copy(step = ImageVideoStep.VIDEO_SUBMIT)
+            else job.copy(step = ImageVideoStep.IMAGE_SUBMIT, submittedImagePrompt = prompt)
+        save(pending)
+        val click = withTimeoutOrNull(8000L) {
+            browser.runMediaScript(tab, MediaScripts.send(prompt, submit = true, requestId = job.requestId(video)))
+        }
+        if (click != null && click != "clicked") {
             save(job)
             throw ApiFailure("O pedido ficou sem enviar. Confira a aba ${tab.label} e retome.")
         }
-        return current
+        return pending
     }
+
+    private fun ImageVideoJob.requestId(video: Boolean): String = "$id-$video"
 
     private suspend fun saveResult(tab: AccountTab, job: ImageVideoJob, video: Boolean): String {
         val kind = if (video) "vídeo" else "imagem"
@@ -145,8 +286,36 @@ internal class ImageVideoWorkflow(
             "A aba ainda não mostrou uma imagem disponível. Retome para verificar ou use Escolher imagem se já tiver o arquivo."
         }
         val limit = if (video) VideoLimit else ImageLimit
-        val prompt = job.plan.promptFor(video)
-        val metadata = JSONObject(await(tab, MediaScripts.findResult(prompt, video, limit), 180000L, timeoutMessage))
+        val prompt = if (video) job.plan.promptFor(true)
+            else job.submittedImagePrompt ?: "Gere uma imagem. ${job.plan.imagePrompt}"
+        val waiting = if (video) ImageVideoStep.VIDEO_WAIT else ImageVideoStep.IMAGE_WAIT
+        status = if (job.step == waiting) "Recuperando $kind em ${tab.label}…" else "Confirmando envio em ${tab.label}…"
+        val onPosted: suspend () -> Unit = {
+            status = if (video) "Aguardando vídeo em ${tab.label}…" else "Aguardando imagem em ${tab.label}…"
+            val latest = checkNotNull(this.job)
+            val address = browser.mediaConversation(tab)
+            val confirmed = if (video) {
+                latest.copy(step = waiting, videoConversation = address ?: latest.videoConversation)
+            } else {
+                latest.copy(step = waiting, imageConversation = address ?: latest.imageConversation)
+            }
+            if (confirmed != latest) save(confirmed)
+        }
+        val metadata = JSONObject(await(tab, MediaScripts.findResult(prompt, video, limit, job.requestId(video)),
+            180000L, timeoutMessage, onPosted))
+        onPosted()
+        metadata.optString("url").takeIf { it.isNotBlank() }?.let { url ->
+            status = "Salvando $kind no laCreme…"
+            val session = browser.mediaDownloadSession(tab, java.net.URL(url))
+            try {
+                return downloadChatGptMedia(url, if (video) VideoFormats.keys else ImageFormats.keys, limit, session) { type ->
+                    mediaFile(job, type, video)
+                }
+            } finally {
+                browser.runMediaScript(tab, MediaScripts.finishRead)
+            }
+        }
+        status = "Salvando $kind no laCreme…"
         val mime = metadata.getString("type")
         val length = metadata.getLong("size")
         if (length !in 1..limit || mime !in (if (video) VideoFormats else ImageFormats)) {
@@ -192,15 +361,19 @@ internal class ImageVideoWorkflow(
         await(tab, MediaScripts.attachmentReady(file.name), 45000L, "O ChatGPT não confirmou o anexo. Confira a aba antes de retomar. A imagem está salva.")
     }
 
+    fun canUseDownloadedImage(tab: AccountTab, saved: PublishedTabDownload): Boolean {
+        return !working && job?.acceptsDownloadedImage(tab.id, saved.mime) == true
+    }
+
     suspend fun importImage(uri: Uri) {
         val current = job ?: return
-        if (current.step != ImageVideoStep.IMAGE_WAIT) return
+        if (current.step !in setOf(ImageVideoStep.IMAGE_REQUEST, ImageVideoStep.IMAGE_SUBMIT, ImageVideoStep.IMAGE_WAIT)) return
         operate(showChat = {}) {
             val mime = context.contentResolver.getType(uri)
                 ?.takeIf { it in ImageFormats } ?: throw ApiFailure("Escolha uma imagem PNG, JPG, WebP ou GIF.")
             val target = mediaFile(current, mime, video = false)
             val temporary = File(target.parentFile, "${target.name}.partial")
-            withContext(Dispatchers.IO) {
+            val digest = withContext(Dispatchers.IO) {
                 try {
                     target.parentFile?.mkdirs()
                     val input = context.contentResolver.openInputStream(uri) ?: throw ApiFailure("Não consegui abrir a imagem.")
@@ -218,12 +391,14 @@ internal class ImageVideoWorkflow(
                             if (total == 0L) throw ApiFailure("O arquivo escolhido está vazio.")
                         }
                     }
+                    val verified = verifyTaskFile(temporary, mime, ImageLimit)
                     check(temporary.renameTo(target))
+                    verified
                 } finally {
                     temporary.delete()
                 }
             }
-            save(current.copy(step = ImageVideoStep.VIDEO_REQUEST, imageType = mime))
+            save(current.copy(step = if (current.plan.imageOnly) ImageVideoStep.DONE else ImageVideoStep.VIDEO_REQUEST, imageType = mime, imageDigest = digest))
         }
     }
 
@@ -234,10 +409,15 @@ internal class ImageVideoWorkflow(
     suspend fun export(file: File, target: Uri) {
         if (working) return
         operate(showChat = {}) {
+            status = "Salvando ${file.name}…"
+            val current = checkNotNull(job)
+            if (file == savedVideo()) validateTaskFile(file, checkNotNull(current.videoType), VideoLimit, current.videoDigest)
+            else validateTaskFile(file, checkNotNull(current.imageType), ImageLimit, current.imageDigest)
             withContext(Dispatchers.IO) {
                 val out = context.contentResolver.openOutputStream(target) ?: throw ApiFailure("Não consegui abrir o destino.")
-                file.inputStream().use { input -> out.use { output -> input.copyTo(output) } }
+                out.use { output -> file.inputStream().use { input -> input.copyTo(output) } }
             }
+            android.widget.Toast.makeText(context, "Arquivo salvo • ${file.name}", android.widget.Toast.LENGTH_LONG).show()
         }
     }
 
@@ -247,12 +427,19 @@ internal class ImageVideoWorkflow(
         return File(File(context.filesDir, "media-jobs/${job.id}"), "$name.$extension")
     }
 
+    private suspend fun validateTaskFile(file: File, mime: String, limit: Long, expected: String? = null) =
+        withContext(Dispatchers.IO) { verifyTaskFile(file, mime, limit, expected) }
+
     private suspend fun save(next: ImageVideoJob) {
         withContext(NonCancellable) {
+            val finishedPlanning = pendingRequest?.id == next.id
             withContext(Dispatchers.IO) {
-                check(preferences.edit().putString("job", next.toJson()).commit())
+                val edit = preferences.edit().putString("job", next.toJson())
+                if (finishedPlanning) edit.remove("pending-request")
+                check(edit.commit())
             }
             job = next
+            if (finishedPlanning) pendingRequest = null
         }
     }
 

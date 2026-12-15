@@ -1,0 +1,10 @@
+# Auditoria da laCreme 0.6.7
+
+- APK oficial verificado com aapt e apksigner. Pacote `br.com.helena.mobile.preview`, VersionCode 26, VersionName 0.6.7, certificado SHA-256 `e59382c3877589d46703aafe129315b5ca160187ccd166cf6639d7219b6773bb`. O PKCS#12 recuperado contém a chave privada correspondente.
+- `Workspace` persiste cada AccountTab por UUID, seleciona a aba por ID e deriva o perfil por `helena-<id>`. `AccountBrowser` usa AndroidX WebKit 1.12.1, verifica perfis nativos e limita as WebViews carregadas. `TabSession` tem verificação explícita e delimitada de alguns provedores. Abrir uma aba externa segue a rota existente.
+- `MainActivity`, `PortableBackup`, `BackupPanel` e `ProjectStore` conectam o seletor Android ao ZIP. A versão 1 valida entradas, restaura Markdown e mescla abas sem compartilhar sessão. Só a abertura do diálogo foi confirmada no vídeo do A14.
+- `ConnectionVault` guarda chaves cifradas via Android Keystore. `HelenaChat` expõe conexões configuradas, modelo, última observação e motor em uso. A integração local expõe os modelos instalados e a atividade do runtime. Nenhum desses objetos representava um funcionário persistente.
+- `ImageVideoWorkflow` e `ImageVideoJob` persistem o fluxo de mídia. Downloads continuam passando por `AccountBrowser`, `TabDownloads`, exportação do Android e validação de arquivos. AI Office pode observar a atividade sem criar novos envios.
+- `LaCremeTheme`, `HelenaChatScreen`, `LaCremeScreens` e `design/DESIGN.md` definem o visual do Claude. O nome visível da variante oficial ainda era “laCreme Teste”.
+- A 0.6.7 não tinha cadastro, histórico, permissões ou backup de equipe. Os pontos de regressão na 0.6.8 são a associação de abas ao restaurar, abertura manual da conversa, armazenamento de permissões e competição com operações em curso. O painel não deve criar WebViews e o backup não deve reativar consentimentos.
+- A inspeção de código e do APK confirma a integração desses caminhos. A instalação física, preservação de sessões reais, OTP, login federado, retomada, consumo no aparelho e round-trip físico de backup continuam dependentes de teste.
