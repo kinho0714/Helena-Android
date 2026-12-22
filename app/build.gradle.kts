@@ -10,6 +10,19 @@ plugins {
 val permanentSigningStore = providers.environmentVariable("LACREME_SIGNING_STORE").orNull
 
 val localPreview = providers.gradleProperty("helenaPreview").orNull == "true"
+// Explicit handoff variant: official identity, non-debuggable, no signing key in CI.
+val unsignedPreview = providers.gradleProperty("helenaUnsignedPreview").orNull == "true"
+if (unsignedPreview) {
+    require(localPreview) { "helenaUnsignedPreview exige helenaPreview=true." }
+    val signingVariables = listOf("LACREME_SIGNING_STORE", "LACREME_SIGNING_ALIAS",
+        "LACREME_SIGNING_STORE_PASSWORD", "LACREME_SIGNING_KEY_PASSWORD")
+    require(signingVariables.none { providers.environmentVariable(it).isPresent }) {
+        "A compilação sem assinatura não aceita variáveis de assinatura."
+    }
+    require(!providers.gradleProperty("helenaDebugKeystore").isPresent) {
+        "A compilação sem assinatura não aceita keystore de debug."
+    }
+}
 
 android {
     namespace = "br.com.helena"
@@ -28,8 +41,12 @@ android {
     if (localPreview) {
         sourceSets.getByName("debug").jniLibs.srcDir("src/localPreview/jniLibs")
         buildTypes.getByName("debug") {
-            applicationIdSuffix = if (permanentSigningStore == null) ".preview.dev" else ".preview"
-            manifestPlaceholders["helenaAppName"] = if (permanentSigningStore == null) "laCreme Dev" else "laCreme"
+            applicationIdSuffix = if (permanentSigningStore == null && !unsignedPreview) ".preview.dev" else ".preview"
+            manifestPlaceholders["helenaAppName"] = if (permanentSigningStore == null && !unsignedPreview) "laCreme Dev" else "laCreme"
+            if (unsignedPreview) {
+                isDebuggable = false
+                signingConfig = null
+            }
         }
     }
 
