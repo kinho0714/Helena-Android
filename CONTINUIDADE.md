@@ -8,7 +8,15 @@ A instalação no Galaxy A14, Android 15, foi confirmada pelo responsável. A po
 
 1. Reconectar os dois perfis no app. Sem destino explícito perguntar quais IAs e projetos estão disponíveis. Validar inventário local. Em seguida testar um pedido autorizado por perfil. Conferir destino visível com teclado, isolamento e ausência de reenvio após interrupção.
 2. Com dados fictícios verificar exclusão de projetos, lixeira, restauração, expurgo e reimportação, documentos compartilhados e análise parcial com 503. Zerar memória preserva e reindexa projetos. Não usar o dossiê real. Conferir grafo, nomes, zoom e teclado. Roteiro em RELATORIO_086.md. Logins estáveis no uso diário, repetir só se houver regressão.
-3. Fase 1 de 0.8.7 integrada como candidata em revisao/087-fase1, a partir de main 4cb8e40e39602d2dda021f9bc73728d2aa7bc1e7. Revisão e CI pendentes: não usar como versão estável nem iniciar a fase 2. Consulte docs/087/RELATORIO_FASE1.md e docs/087/ROTEIRO_A14_087.md.
+3. Fase 1 de 0.8.7 integrada como candidata em revisao/087-fase1, a partir de main 4cb8e40e39602d2dda021f9bc73728d2aa7bc1e7. CI do PR aprovado nos dois modos (551 aprovados, 3 pulados por modo); aceite físico e assinatura pendentes. Não usar como versão estável nem iniciar a fase 2. Consulte docs/087/RELATORIO_FASE1.md e docs/087/ROTEIRO_A14_087.md.
+
+## Operação de APK — 0.8.7 Fase 1
+
+Responsabilidade de compilação e entrega atribuída ao GPT/Codex. PR #2 segue aberto em rascunho, código revisado a31ac5e9006fc54993c1d625cb5ecc01cc0f1fa9 sobre a 0.8.6 final. Não alterar main, publicar release ou iniciar Fase 2.
+
+Infraestrutura de compilação na branch build/apk-087-fase1 e preparação de verificações privadas na branch build/preparacao-087. Consulte docs/compilacao/BUILD_APK.md, tools/build-unsigned-preview.sh, tools/sign-preview-private.sh e tools/test-sign-preview-private.py. Modo explícito helenaUnsignedPreview mantém pacote oficial, JNI, assets, sem depuração; modo assinado original preserva validação do certificado. No executor atual faltam SDK e variáveis de assinatura, por isso a compilação roda em Actions sem segredos, com JDK 21, SDK/Build Tools 35 e wrapper 8.10.2. A assinatura se dá localmente em ambiente privado com senha interativa e verificação do certificado esperado.
+
+Reexecução local: 77/77 ponte; 3 rodadas de 16/16 estresse; MCP/CLI, mídia, downloads e fixture B+C OK; 13 testes do procedimento de assinatura com mock (não testam criptografia). CI de build sem upload do APK: https://github.com/kinho0714/Helena-Android/actions/runs/51098288519 (commit 6318b5f41e49830f0b7b48f332511896702694ec). Resultados finais serão registrados; somente evidências são retidas. Disponibilização temporária do APK sem assinatura em Actions depende de autorização explícita para o repositório público. Sem autorização, necessário executor Android privado. Nenhuma chave ou senha inserida na infraestrutura. Não desinstale 0.8.6.
 
 ## Roadmap de orquestração
 
