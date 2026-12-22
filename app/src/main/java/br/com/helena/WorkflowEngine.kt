@@ -70,12 +70,25 @@ internal data class WorkflowStepRun(
     val issue: String? = null,
     val failure: String? = null,
     val retryAt: Long? = null,
-    val updated: Long = 0
+    val updated: Long = 0,
+    /** 0.8.7 · Identidade estável do efeito desta tentativa lógica (orqEffectKey). Ausente em registros antigos. */
+    val key: String? = null,
+    /** 0.8.7 · SHA-256 do conteúdo efetivo enviado (nunca o texto). */
+    val payloadHash: String? = null,
+    /** 0.8.7 · Marca gravada imediatamente antes do efeito. Com [key] e sem esta marca, nada foi enviado. */
+    val sentAt: Long? = null,
+    /** Reserva inicial de SKILL/TEAM antes de conhecer o hash do texto efetivo. Não é uma chamada enviada. */
+    val earlyReservation: Boolean = false
 ) {
     fun encode(): JSONObject = JSONObject().put("step", stepId).put("state", state.name).put("attempt", attempt).put("run", skillRunId)
         .put("attempts", JSONArray(attempts)).put("task", taskId).put("inputs", JSONObject(inputs)).put("excluded", JSONArray(excluded.sorted()))
         .put("edits", JSONObject(edits)).put("outputs", JSONObject(outputs)).put("fingerprint", fingerprint).put("issue", issue)
-        .put("failure", failure).put("retryAt", retryAt).put("updated", updated)
+        .put("failure", failure).put("retryAt", retryAt).put("updated", updated).apply {
+            key?.let { put("key", it) }
+            payloadHash?.let { put("payloadHash", it) }
+            sentAt?.let { put("sentAt", it) }
+            if (earlyReservation) put("earlyReservation", true)
+        }
 
     companion object {
         fun decode(j: JSONObject): WorkflowStepRun {
@@ -84,7 +97,10 @@ internal data class WorkflowStepRun(
             fun list(k: String) = (j.optJSONArray(k) ?: JSONArray()).let { a -> List(a.length(), a::getString) }
             return WorkflowStepRun(j.getString("step"), WorkflowStepState.valueOf(j.getString("state")), j.optInt("attempt"), opt("run"),
                 list("attempts"), opt("task"), map("inputs"), list("excluded").toSet(), map("edits"), map("outputs"), opt("fingerprint"),
-                opt("issue"), opt("failure"), if (j.has("retryAt") && !j.isNull("retryAt")) j.getLong("retryAt") else null, j.optLong("updated"))
+                opt("issue"), opt("failure"), if (j.has("retryAt") && !j.isNull("retryAt")) j.getLong("retryAt") else null, j.optLong("updated"),
+                opt("key")?.takeIf { it.matches(OrqKeyPattern) }, opt("payloadHash")?.takeIf { it.length == 64 },
+                if (j.has("sentAt") && !j.isNull("sentAt")) j.getLong("sentAt") else null,
+                j.opt("earlyReservation") == true)
         }
     }
 }
@@ -225,7 +241,9 @@ internal data class WorkflowEvents(val baselined: Boolean = false, val seen: Set
 }
 
 /** Arquivos privados: definições, execuções e eventos. Escrita atômica (writeBrainFile) e leitura limitada. */
-internal class WorkflowStore(private val directory: File) {
+internal class WorkflowStore(private val directory: File,
+    /** 0.8.7 · Só para testes de queda: chamado antes de cada gravação das execuções (pode lançar). Nulo no app. */
+    private val beforeSave: ((List<WorkflowRun>) -> Unit)? = null) {
     private val definitionsFile = File(directory, "definitions-v1.json")
     private val runsFile = File(directory, "runs-v1.json")
     private val eventsFile = File(directory, "events-v1.json")
@@ -244,6 +262,7 @@ internal class WorkflowStore(private val directory: File) {
 
     @Synchronized fun saveRuns(runs: List<WorkflowRun>) = synchronized(ProjectFence086) {
         runs.filter { it.state.open }.forEach { ProjectFence086.admit(directory, it.projectId) }
+        beforeSave?.invoke(runs)
         directory.mkdirs()
         // Execuções em aberto nunca saem; as encerradas mais antigas saem primeiro.
         val open = runs.filter { it.state.open }
@@ -384,8 +403,12 @@ internal fun composeWorkflowResult(run: WorkflowRun, library: SkillLibraryState)
  * Motor dos fluxos (lineares, com ramos locais, condições e etapas MCP). Todas as operações passam por um único [Mutex]: sem filas paralelas e sem duas
  * transições ao mesmo tempo. Cada mudança é gravada antes do efeito seguinte.
  */
-internal class WorkflowEngine(private val store: WorkflowStore, private val port: WorkflowPort) {
+internal class WorkflowEngine(private val store: WorkflowStore, private val port: WorkflowPort,
+    /** 0.8.7 · Chave interna da durabilidade comum (reserva → marca → efeito). Desligada por padrão. */
+    private val durable: () -> Boolean = { false }) {
     private val lock = Mutex()
+    /** 0.8.7 · Chaves de efeito disparando neste processo (proteção contra disparo concorrente da mesma chave). */
+    private val firing = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     var definitions: WorkflowLibraryState = WorkflowLibraryState()
         private set
     var runs: List<WorkflowRun> = emptyList()
@@ -427,6 +450,18 @@ internal class WorkflowEngine(private val store: WorkflowStore, private val port
     }
 
     private fun get(id: String) = runs.firstOrNull { it.id == id }
+
+    /** 0.8.7 · Gravação que não lança: falhou, nada muda em memória nem no disco e o efeito não é disparado. */
+    private fun tryPut(run: WorkflowRun): Boolean = try { put(run); true }
+        catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+        catch (_: Exception) { false }
+
+    /** 0.8.7 · Gravação falhou antes do envio: para a execução só em memória (o disco guarda o último estado seguro). */
+    private fun haltUnwritten(runId: String, index: Int, state: WorkflowStepState) {
+        runs = runs.map { r -> if (r.id != runId) r else r.step(index) { it.copy(state = state, skillRunId = null, issue = OrqWriteFailed) }
+            .bump(if (state == WorkflowStepState.APPROVAL) WorkflowRunState.APPROVAL else WorkflowRunState.PAUSED)
+            .copy(pause = if (state == WorkflowStepState.APPROVAL) null else OrqWriteFailed) }
+    }
 
     private fun WorkflowRun.logged(at: Long, text: String) = copy(log = (log + WorkflowLog(at, text.take(200))).takeLast(30))
 
@@ -817,7 +852,9 @@ internal class WorkflowEngine(private val store: WorkflowStore, private val port
         val step = run.snapshot.steps[index]
         val skill = stepSkill(run, index) ?: return false
         val reserved = UUID.randomUUID().toString()
-        val attempt = run.steps[index].attempt + 1
+        val durable = durable()
+        // 0.8.7 · Reserva que comprovadamente não foi enviada não consome tentativa lógica.
+        val attempt = orqNextAttempt(run.steps[index])
         val stateBefore = run.steps[index].state
         // 0.8.2 · Pedido da Helena: no máximo MaxOrchestrationAttempts tentativas por etapa (sem repetição sem progresso).
         if (run.orchestrated && attempt > MaxOrchestrationAttempts) {
@@ -828,11 +865,16 @@ internal class WorkflowEngine(private val store: WorkflowStore, private val port
             return false
         }
         // 0.8.2 · Nova tentativa não herda a tarefa da tentativa anterior (o retorno antigo nunca vale para a nova).
-        put(run.step(index) { it.copy(state = WorkflowStepState.PREPARING, skillRunId = reserved, attempts = (it.attempts + reserved).takeLast(8),
-            attempt = attempt, inputs = inputs, issue = null, failure = null, retryAt = null, taskId = null) }.bump(WorkflowRunState.RUNNING).copy(pause = null))
+        val reservation = run.step(index) { it.copy(state = WorkflowStepState.PREPARING, skillRunId = reserved, attempts = (it.attempts + reserved).takeLast(8),
+            attempt = attempt, inputs = inputs, issue = null, failure = null, retryAt = null, taskId = null,
+            key = null, payloadHash = null, sentAt = null, earlyReservation = durable) }.bump(WorkflowRunState.RUNNING).copy(pause = null)
+        if (!durable) put(reservation)
+        else if (!tryPut(reservation)) { haltUnwritten(runId, index, if (stateBefore == WorkflowStepState.APPROVAL) stateBefore else WorkflowStepState.INTERRUPTED); return false }
         val preparation = try {
             if (step.executor == SkillExecutor.TEAM) port.prepareTeam(skill, run.projectId, inputs, step.employeeId, run.thread, reserved, runId)
             else port.prepare(skill, run.projectId, inputs, step.executor, run.thread, reserved, runId)
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
         } catch (e: Exception) {
             SkillPreparation.Blocked(listOf(e.message ?: "Falha ao preparar a etapa."))
         }
@@ -854,11 +896,57 @@ internal class WorkflowEngine(private val store: WorkflowStore, private val port
                 .bump(WorkflowRunState.APPROVAL))
             return false
         }
-        put(run.step(index) { it.copy(state = WorkflowStepState.RUNNING, fingerprint = ready.run.fingerprint) }
+        var effectKey: String? = null
+        if (durable) {
+            // 0.8.7 · Reserva com o conteúdo efetivo (só hashes), depois marca de envio, só então o disparo.
+            val back = if (step.executor.external) WorkflowStepState.APPROVAL else WorkflowStepState.INTERRUPTED
+            val payload = orqPayloadHash(ready.run.outgoing)
+            val key = orqEffectKey(runId, step.id, attempt, run.projectId,
+                listOf(step.executor.key, step.employeeId.orEmpty(), ready.run.engine.orEmpty()).joinToString(":"), ready.run.destination, payload)
+            if (orqDuplicate(run.steps[index], key, firing)) {
+                port.discard(reserved, run.projectId, "Este conteúdo já foi enviado nesta tentativa. Nada foi enviado de novo.")
+                put(run.step(index) { it.copy(state = WorkflowStepState.CHECK, skillRunId = null, issue = "Envio repetido bloqueado.") }
+                    .bump(WorkflowRunState.CHECK).copy(pause = "A etapa ${index + 1} já tinha sido enviada com este conteúdo. Confira antes de repetir.")
+                    .logged(port.now(), "Disparo repetido bloqueado na etapa ${index + 1}."))
+                return false
+            }
+            if (!tryPut(run.step(index) { it.copy(key = key, payloadHash = payload, sentAt = null, earlyReservation = false) })) {
+                port.discard(reserved, run.projectId, OrqWriteFailed); haltUnwritten(runId, index, back); return false
+            }
+            run = get(runId) ?: return false
+            if (!tryPut(run.step(index) { it.copy(state = WorkflowStepState.RUNNING, fingerprint = ready.run.fingerprint, sentAt = port.now()) }
+                .logged(port.now(), "Etapa ${index + 1} confirmada · ${skill.name} · ${step.executor.key} · ${key.take(11)}."))) {
+                port.discard(reserved, run.projectId, OrqWriteFailed); haltUnwritten(runId, index, back); return false
+            }
+            effectKey = key
+            firing += key
+        } else put(run.step(index) { it.copy(state = WorkflowStepState.RUNNING, fingerprint = ready.run.fingerprint) }
             .logged(port.now(), "Etapa ${index + 1} confirmada · ${skill.name} · ${step.executor.key}."))
-        val refusal = try { port.confirm(reserved, run.projectId) } catch (e: Exception) { e.message ?: "Falha ao confirmar." }
+        var confirmException = false
+        val refusal = try { port.confirm(reserved, run.projectId) }
+            catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+            catch (_: Exception) { confirmException = true; "Falha ao confirmar a execução." }
+            finally { effectKey?.let { firing -= it } }
         run = get(runId) ?: return false
         if (refusal != null) {
+            if ((durable || confirmException) && step.executor.external) {
+                // Depois da marca, uma falha do port não prova que o efeito deixou de acontecer.
+                // Só o recibo PREPARED associado ou uma resposta válida permite sair da incerteza.
+                val receipt = port.skillRuns().firstOrNull { it.id == reserved && it.projectId == run.projectId }
+                if (receipt?.state in setOf(SkillRunState.DONE, SkillRunState.WAITING)) {
+                    reconcileRun(runId)
+                    val after = get(runId) ?: return false
+                    if (after.steps[index].state in setOf(WorkflowStepState.DONE, WorkflowStepState.REPLY))
+                        return after.steps[index].state == WorkflowStepState.DONE && after.state == WorkflowRunState.RUNNING
+                    run = after
+                }
+                if (confirmException || receipt?.state != SkillRunState.PREPARED) {
+                    val why = "A confirmação da etapa ${index + 1} falhou depois do registro de envio. O executor pode ter recebido. Confira antes de repetir."
+                    put(run.step(index) { it.copy(state = WorkflowStepState.CHECK, issue = why) }.bump(WorkflowRunState.CHECK)
+                        .copy(pause = why).logged(port.now(), "Confirmação incerta; nada foi reenviado."))
+                    return false
+                }
+            }
             put(run.step(index) { it.copy(state = WorkflowStepState.FAILED, issue = refusal) }.bump(WorkflowRunState.PAUSED)
                 .copy(pause = "Etapa ${index + 1} não iniciada: $refusal").logged(port.now(), "Confirmação recusada."))
             return false
@@ -925,10 +1013,17 @@ internal class WorkflowEngine(private val store: WorkflowStore, private val port
         }
         if (def.kind != WorkflowStepKind.SKILL) {
             // Chamada de ferramenta sem processo vivo (app encerrado no meio): o servidor pode ter recebido. Nunca reenvia.
-            if (def.kind == WorkflowStepKind.TOOL && step.state == WorkflowStepState.RUNNING && (step.skillRunId == null || step.skillRunId !in inflight))
+            if (def.kind == WorkflowStepKind.TOOL && step.state == WorkflowStepState.RUNNING && (step.skillRunId == null || step.skillRunId !in inflight)) {
+                // 0.8.7 · Reserva gravada sem marca de envio: a chamada comprovadamente não saiu. Volta à aprovação.
+                if (orqRecovery(orqWindow(step), OrqEffectKind.TOOL, OrqReceipt.NONE) == OrqRecovery.NOT_SENT) {
+                    set(WorkflowStepState.APPROVAL, WorkflowRunState.APPROVAL, null, "A chamada foi reservada mas não enviada antes da interrupção. " +
+                        "Nada saiu do aparelho; aprove de novo para enviar.", "Reserva sem envio na etapa ${index + 1}; nada foi chamado.") { it.copy(skillRunId = null) }
+                    return
+                }
                 set(WorkflowStepState.CHECK, WorkflowRunState.CHECK, "A chamada de ${def.tool!!.tool} (etapa ${index + 1}) estava em andamento quando o app " +
                     "foi encerrado. O servidor pode ter executado. Confira antes de repetir; nada será reenviado sozinho.",
                     "Envio incerto: sem resposta registrada.", "Chamada incerta na etapa ${index + 1}.")
+            }
             return
         }
         when (step.state) {
@@ -942,6 +1037,10 @@ internal class WorkflowEngine(private val store: WorkflowStore, private val port
                     set(if (external) WorkflowStepState.APPROVAL else WorkflowStepState.INTERRUPTED,
                         if (external) WorkflowRunState.APPROVAL else run.state, run.pause, null) { it.copy(skillRunId = null) }
                 }
+                // 0.8.7 · Preparação descartada antes da confirmação (por exemplo, gravação da marca falhou): nada rodou.
+                skillRun.state == SkillRunState.CANCELLED && orqWindow(step) == OrqWindow.RESERVED -> set(if (external) WorkflowStepState.APPROVAL else WorkflowStepState.INTERRUPTED,
+                    if (external) WorkflowRunState.APPROVAL else if (run.state == WorkflowRunState.RUNNING) WorkflowRunState.PAUSED else run.state,
+                    if (external) null else "A etapa ${index + 1} foi preparada mas não enviada. Nada saiu do celular. Toque em Continuar.", null) { it.copy(skillRunId = null) }
                 else -> Unit
             }
             WorkflowStepState.RUNNING, WorkflowStepState.REPLY -> {
@@ -970,8 +1069,15 @@ internal class WorkflowEngine(private val store: WorkflowStore, private val port
                     return
                 }
                 when (skillRun?.state) {
-                    null -> if (step.state == WorkflowStepState.RUNNING) set(WorkflowStepState.CHECK, WorkflowRunState.CHECK,
-                        "O registro da execução desta etapa não foi encontrado. Confira antes de repetir.", "Execução não encontrada.")
+                    null -> if (step.state == WorkflowStepState.RUNNING) when (orqRecovery(orqWindow(step), orqEffectKind(def.kind, def.executor), OrqReceipt.MISSING)) {
+                        // 0.8.7 · Sem marca de envio: nada foi confirmado. Só no aparelho: refazer não tem efeito externo.
+                        OrqRecovery.NOT_SENT, OrqRecovery.REDO_LOCAL -> set(if (external) WorkflowStepState.APPROVAL else WorkflowStepState.INTERRUPTED,
+                            if (external) WorkflowRunState.APPROVAL else WorkflowRunState.PAUSED,
+                            if (external) null else "A etapa ${index + 1} roda só no aparelho e foi interrompida. Nada saiu do celular. Toque em Continuar.",
+                            null, "Etapa ${index + 1} sem registro de execução; ${if (external) "nada foi enviado" else "refazer é seguro"}.") { it.copy(skillRunId = null) }
+                        else -> set(WorkflowStepState.CHECK, WorkflowRunState.CHECK,
+                            "O registro da execução desta etapa não foi encontrado. Confira antes de repetir.", "Execução não encontrada.")
+                    }
                     SkillRunState.PREPARED -> {
                         port.discard(skillRun.id, run.projectId, "Confirmação do fluxo interrompida. Nada foi executado.")
                         set(if (external) WorkflowStepState.APPROVAL else WorkflowStepState.INTERRUPTED,
@@ -1174,6 +1280,8 @@ internal class WorkflowEngine(private val store: WorkflowStore, private val port
      * prévia (projeto, servidor, destino, ferramenta, contrato e argumentos). Grava a chamada com ID reservado antes do
      * envio, chama fora do bloqueio do motor e grava o resultado depois. Nunca reenvia sozinho.
      */
+    private data class ToolDispatch(val index: Int, val callId: String, val approval: WorkflowToolApproval, val effectKey: String?)
+
     suspend fun approveTool(runId: String, projectId: String, version: Int, edits: Map<String, String>, expectedHash: String, viaCodex: Boolean = false,
         guard: (() -> Boolean)? = null): WorkflowOutcome {
         val prepared = lock.withLock {
@@ -1197,25 +1305,72 @@ internal class WorkflowEngine(private val store: WorkflowStore, private val port
             if (guard != null && !guard()) return@withLock WorkflowOutcome.Refused(
                 "A autorização de envio direto foi revogada ou mudou. Nada foi enviado; o cartão manual continua disponível.")
             val callId = UUID.randomUUID().toString()
-            inflight += callId
-            put(withEdits.step(index) { it.copy(state = WorkflowStepState.RUNNING, skillRunId = callId, attempts = (it.attempts + callId).takeLast(8),
-                attempt = it.attempt + 1, inputs = a.values, fingerprint = a.hash, issue = null, failure = null, retryAt = null) }
+            val useDurability = durable()
+            val reserve = withEdits.step(index) { it.copy(state = WorkflowStepState.RUNNING, skillRunId = callId, attempts = (it.attempts + callId).takeLast(8),
+                attempt = orqNextAttempt(it), inputs = a.values, fingerprint = a.hash, issue = null, failure = null,
+                retryAt = null, key = null, payloadHash = null, sentAt = null, earlyReservation = false) }
                 .bump(WorkflowRunState.RUNNING).copy(pause = null)
-                .logged(port.now(), "Aprovado por você: etapa ${index + 1} · ${a.ref.tool} → ${a.check.destination} · chamada ${callId.take(8)}."))
-            WorkflowOutcome.Ok("Chamando ${a.ref.tool}…", get(runId)) to Triple(index, callId, a)
+                .logged(port.now(), "Aprovado por você: etapa ${index + 1} · ${a.ref.tool} → ${a.check.destination} · chamada ${callId.take(8)}.")
+            if (useDurability) {
+                // 0.8.7 · Reserva (chave + hash dos argumentos exatos), marca de envio, só então a chamada. Falhou gravar: não chama.
+                val s = reserve.steps[index]
+                val key = orqEffectKey(runId, s.stepId, s.attempt, run.projectId, a.ref.serverId, a.check.destination, a.hash)
+                if (orqDuplicate(run.steps[index], key, firing)) return@withLock WorkflowOutcome.Refused("Esta chamada já está em andamento. Nada foi enviado de novo.")
+                if (!tryPut(reserve.step(index) { it.copy(key = key, payloadHash = a.hash) }))
+                    return@withLock WorkflowOutcome.Refused(OrqWriteFailed)
+                if (!tryPut(get(runId)!!.step(index) { it.copy(sentAt = port.now()) })) {
+                    haltUnwritten(runId, index, WorkflowStepState.APPROVAL)
+                    return@withLock WorkflowOutcome.Refused(OrqWriteFailed)
+                }
+                // A autorização pode mudar durante as escritas. Neste ponto nenhum callTool foi invocado.
+                if (guard != null && !guard()) {
+                    val marked = checkNotNull(get(runId))
+                    val back = marked.step(index) { it.copy(state = WorkflowStepState.APPROVAL, sentAt = null, skillRunId = null,
+                        issue = "O envio direto foi revogado antes da chamada. Nada foi enviado.") }.bump(WorkflowRunState.APPROVAL)
+                    if (!tryPut(back)) haltUnwritten(runId, index, WorkflowStepState.APPROVAL)
+                    return@withLock WorkflowOutcome.Refused("A autorização mudou antes da chamada. Nada foi enviado.")
+                }
+                firing += key
+            } else put(reserve)
+            inflight += callId
+            WorkflowOutcome.Ok("Chamando ${a.ref.tool}…", get(runId)) to
+                ToolDispatch(index, callId, a, get(runId)?.steps?.getOrNull(index)?.key?.takeIf { it in firing })
         }
         if (prepared is WorkflowOutcome.Refused) return prepared
         @Suppress("UNCHECKED_CAST")
-        val call = (prepared as Pair<WorkflowOutcome.Ok, Triple<Int, String, WorkflowToolApproval>>).second
-        val (index, callId, a) = call
-        val outcome = try { port.callTool(projectId, a.ref, a.arguments!!, callId) }
-            catch (cancel: kotlinx.coroutines.CancellationException) { inflight -= callId; throw cancel }
-            catch (e: Exception) { McpCallOutcome.Failed(McpFailureKind.NETWORK, e.message ?: "Falha na chamada.", true) }
-        return lock.withLock {
+        val call = (prepared as Pair<WorkflowOutcome.Ok, ToolDispatch>).second
+        val (index, callId, a, effectKey) = call
+        // Fencing de despacho: se cancelamento/revogação venceu antes desta admissão, não chamar.
+        // Após admitido, cancelar continua sendo uma operação potencialmente incerta.
+        try {
+            val admitted = lock.withLock {
+                val current = locate(runId, projectId)
+                val step = current?.steps?.getOrNull(index)
+                if (current == null || step == null || current.state != WorkflowRunState.RUNNING ||
+                    step.state != WorkflowStepState.RUNNING || step.skillRunId != callId) false
+                else if (guard != null && !guard()) {
+                    val back = current.step(index) { it.copy(state = WorkflowStepState.APPROVAL, skillRunId = null,
+                        sentAt = null, issue = "O envio direto foi revogado antes da chamada. Nada foi enviado.") }.bump(WorkflowRunState.APPROVAL)
+                    if (!tryPut(back)) haltUnwritten(runId, index, WorkflowStepState.APPROVAL)
+                    false
+                } else true
+            }
+            if (!admitted) {
+                return WorkflowOutcome.Refused("A chamada não foi admitida. Nada foi enviado por esta tentativa.")
+            }
+            val outcome = try { port.callTool(projectId, a.ref, a.arguments!!, callId) }
+                catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                catch (e: Exception) { McpCallOutcome.Failed(McpFailureKind.NETWORK, e.message ?: "Falha na chamada.", true) }
+            return lock.withLock {
+                inflight -= callId
+                effectKey?.let { firing -= it }
+                val message = applyToolOutcome(runId, index, callId, a, outcome)
+                if (get(runId)?.state == WorkflowRunState.RUNNING) advance(runId)
+                WorkflowOutcome.Ok(message, get(runId))
+            }
+        } finally {
             inflight -= callId
-            val message = applyToolOutcome(runId, index, callId, a, outcome)
-            if (get(runId)?.state == WorkflowRunState.RUNNING) advance(runId)
-            WorkflowOutcome.Ok(message, get(runId))
+            effectKey?.let { firing -= it }
         }
     }
 
