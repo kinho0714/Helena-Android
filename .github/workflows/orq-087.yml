@@ -1,0 +1,64 @@
+name: Orquestracao 087 - modo experimental
+
+on:
+  pull_request:
+    paths:
+      - 'app/src/main/java/br/com/helena/WorkflowEngine.kt'
+      - 'app/src/main/java/br/com/helena/WorkflowRunner.kt'
+      - 'app/src/main/java/br/com/helena/Orq087Durability.kt'
+      - 'app/src/test/java/br/com/helena/Orq087R1Test.kt'
+      - '.github/workflows/orq-087.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  durable-on:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: android-actions/setup-android@v4
+      - run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Ativar flag somente nesta cópia de testes
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("app/src/main/java/br/com/helena/WorkflowEngine.kt")
+          old = "private val durable: () -> Boolean = { false }"
+          new = "private val durable: () -> Boolean = { true }"
+          text = p.read_text()
+          assert text.count(old) == 1, "Chave padrão não localizada"
+          p.write_text(text.replace(old, new))
+          PY
+      - name: Suíte JVM completa com durabilidade ligada
+        run: |
+          unset LACREME_SIGNING_STORE LACREME_SIGNING_ALIAS LACREME_SIGNING_STORE_PASSWORD LACREME_SIGNING_KEY_PASSWORD
+          bash ./gradlew -PhelenaPreview=true --console=plain --no-daemon --no-configuration-cache :app:testDebugUnitTest
+      - name: Restaurar fonte do checkout
+        if: always()
+        run: git restore -- app/src/main/java/br/com/helena/WorkflowEngine.kt
+      - name: Regressão da ponte (sem contas)
+        if: always()
+        run: |
+          NODE_USE_ENV_PROXY=0 node --test tools/helena-bridge/*.test.js tools/helena-bridge/codex/*.test.js docs/083_C/control.test.js
+          NODE_USE_ENV_PROXY=0 node tools/test-mcp-demo.js
+          NODE_USE_ENV_PROXY=0 node tools/test-media-turns.js
+          NODE_USE_ENV_PROXY=0 node docs/083_C/merged-fixture.js
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: verificacoes-orq-087-modo-ligado
+          path: app/build/test-results/testDebugUnitTest/
+          if-no-files-found: ignore
+          retention-days: 7
