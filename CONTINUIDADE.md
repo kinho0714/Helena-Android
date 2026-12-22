@@ -8,12 +8,12 @@ A instalação no Galaxy A14, Android 15, foi confirmada pelo responsável. A po
 
 1. Reconectar os dois perfis no app. Sem destino explícito perguntar quais IAs e projetos estão disponíveis. Validar inventário local. Em seguida testar um pedido autorizado por perfil. Conferir destino visível com teclado, isolamento e ausência de reenvio após interrupção.
 2. Com dados fictícios verificar exclusão de projetos, lixeira, restauração, expurgo e reimportação, documentos compartilhados e análise parcial com 503. Zerar memória preserva e reindexa projetos. Não usar o dossiê real. Conferir grafo, nomes, zoom e teclado. Roteiro em RELATORIO_086.md. Logins estáveis no uso diário, repetir só se houver regressão.
-3. Verificar se chegou CLAUDE_087_PRE_R1.zip antes de redistribuir trabalho. Kit enviado para preparação sobre PRE R4, anterior às correções finais. Revisar diferenças e aplicar só o necessário sobre esta base, especialmente WorkflowEngine.kt e WorkflowRunner.kt. Preservar acceptR4, CHECK, BUSY, proteção contra reenvio e isolamento. O protótipo e o retorno 087 não integram esta árvore.
+3. Fase 1 de 0.8.7 integrada como candidata em revisao/087-fase1, a partir de main 4cb8e40e39602d2dda021f9bc73728d2aa7bc1e7. Revisão e CI pendentes: não usar como versão estável nem iniciar a fase 2. Consulte docs/087/RELATORIO_FASE1.md e docs/087/ROTEIRO_A14_087.md.
 
 ## Roadmap de orquestração
 
 0. Protótipo Kotlin isolado entregue, 62 testes informados pelo autor.
-1. Próxima frente prevista para Claude — durabilidade de SKILL, TOOL e TEAM, com chave interna inicialmente desligada. Reserva e envio persistidos antes do efeito. Estado incerto exige conferência. Testar quedas, cancelamento, concorrência, entrega única e dados antigos.
+1. Candidata integrada, pendente de aceite — durabilidade de SKILL, TOOL e TEAM, com chave interna inicialmente desligada. Reserva e envio persistidos antes do efeito. Estado incerto exige conferência. Testar quedas, cancelamento, concorrência, entrega única e dados antigos.
 2. Inventário de executores, capacidade, custo e escolha explicável.
 3. Interpretação em português, pedidos encadeados e referências.
 4. Dependências entre etapas, ramos e junções.
