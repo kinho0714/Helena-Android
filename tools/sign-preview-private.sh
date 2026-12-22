@@ -53,11 +53,21 @@ fingerprint=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<<"$verify"
 [[ $(grep -c '^Signer #[0-9]* certificate SHA-256 digest:' <<<"$verify") == 1 ]] || die "Número de signatários inesperado"
 verify_identity "$signed"
 unzip -tq "$signed" >/dev/null
+# Compare critical entries against the hash-verified unsigned input.
+for entry in assets/helena-bridge.zip assets/Helena_Genesis_v1.0.zip lib/arm64-v8a/libhelena_local.so; do
+    before=$(unzip -p "$input" "$entry" | sha256sum | cut -d ' ' -f 1)
+    after=$(unzip -p "$signed" "$entry" | sha256sum | cut -d ' ' -f 1)
+    [[ $before == "$after" ]] || die "Conteúdo modificado durante assinatura: $entry"
+    printf 'Asset/JNI preservado: %s %s\n' "$entry" "$after"
+done
 zipalign -c 4 "$signed" >/dev/null || die "APK assinado desalinhado"
 # No changes to the APK after signing (only move); verify again after move.
 mv -n "$signed" "$final"
 [[ -f $final && ! -f $signed ]] || die "Não foi possível publicar o arquivo privado"
-apksigner verify --verbose --print-certs "$final" >/dev/null
+if ! apksigner verify --verbose --print-certs "$final" >/dev/null; then
+    rm -- "$final"
+    die "Falha na verificação final"
+fi
 sha256sum "$final"
 printf 'APK ASSINADO e verificado: %s\n' "$final"
 printf 'Faça backup e apenas atualize por cima. Não desinstale se o Android recusar.\n'
