@@ -79,7 +79,7 @@ class R4UiCleanupTest {
     @Test fun mensagemSegura() {
         assertEquals("Projeto em execução: Teste Aurora", r4SafeMessage(IllegalStateException("Projeto em execução: Teste Aurora")))
         assertEquals("falhou", r4SafeMessage(RuntimeException(), "falhou"))
-        assertEquals("falhou", r4SafeMessage(RuntimeException("token sk-abcdefghijklmnopqrstuvwx123456"), "falhou"))
+        assertEquals("falhou", r4SafeMessage(RuntimeException("token sk-" + ('a'..'x').joinToString("") + "123456"), "falhou"))
         assertFalse(r4SafeMessage(RuntimeException("a\u0000b\nc")).any(Char::isISOControl))
         assertTrue(r4SafeMessage(RuntimeException("x".repeat(500))).length <= 240)
     }

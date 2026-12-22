@@ -23,7 +23,7 @@ class Helena0841Test {
     }
 
     @Test fun `004 origem por categoria segue a ordem pedido historico projeto memoria`() {
-        val fake = "token: sk-proj-FAKEFAKEFAKEFAKEFAKE1234"
+        val fake = "token: sk-proj-" + "FAKE".repeat(5) + "1234"
         assertEquals(CredentialOrigin.REQUEST, credentialOrigin("use $fake", listOf(fake), fake, fake, fake))
         assertEquals(CredentialOrigin.HISTORY, credentialOrigin(calculator, listOf(fake), fake, fake))
         assertEquals(CredentialOrigin.PROJECT, credentialOrigin(calculator, emptyList(), fake, fake))

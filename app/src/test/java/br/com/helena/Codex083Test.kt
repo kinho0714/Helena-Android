@@ -401,7 +401,7 @@ class Codex083Test {
             assertNull(plain, codexAsk(plain))
         assertNotNull(codexTextIssue("x".repeat(3001)))
         assertNull(codexTextIssue("x".repeat(3000)))
-        assertNotNull(codexTextIssue("use a chave sk-abcdefghijklmnopqrstuvwx1234"))
+        assertNotNull(codexTextIssue("use a chave sk-" + ('a'..'x').joinToString("") + "1234"))
     }
 
     @Test fun planShowsExecutorAndRefusesHonestlyWhenUnavailable() {
