@@ -13,7 +13,7 @@ git merge-base --is-ancestor "$reviewed" "$head" || die "SHA revisado não é an
 [[ -z $(git status --porcelain) ]] || die "Checkout não está limpo"
 while IFS= read -r path; do
     case "$path" in
-        ''|app/build.gradle.kts|tools/build-unsigned-preview.sh|tools/sign-preview-private.sh|.github/workflows/apk-unsigned.yml|docs/compilacao/BUILD_APK.md|CONTINUIDADE.md) ;;
+        ''|app/build.gradle.kts|tools/build-unsigned-preview.sh|tools/sign-preview-private.sh|tools/test-sign-preview-private.py|.github/workflows/apk-unsigned.yml|docs/compilacao/BUILD_APK.md|CONTINUIDADE.md) ;;
         *) die "Alteração fora da infraestrutura de build: $path" ;;
     esac
 done < <(git diff --name-only "$reviewed" "$head")
@@ -31,6 +31,7 @@ python3 tools/verify-public-tree.py --tracked
 out="$PWD/out/lacreme-unsigned"
 [[ ! -e "$out" ]] || die "Saída já existe; use checkout novo ou mova a saída anterior"
 mkdir -p "$out/evidence"
+python3 tools/test-sign-preview-private.py | tee "$out/evidence/sign-gates-mock.txt"
 {
     printf 'reviewed_sha=%s\nbuild_sha=%s\nversion=%s\nversionCode=%s\n' "$reviewed" "$head" "$version" "$code"
     printf 'variant=debug, helenaPreview=true, helenaUnsignedPreview=true, non-debuggable, unsigned\n'
@@ -126,6 +127,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     print("CRC, assets e JNI ARM64 OK; APK sem assinatura")
 PY
 (cd "$out"; sha256sum "$(basename "$apk")" > SHA256SUMS.txt)
+cp "$out/SHA256SUMS.txt" "$out/evidence/"
 cp tools/sign-preview-private.sh docs/compilacao/BUILD_APK.md "$out/"
 printf 'NÃO INSTALÁVEL: %s\n' "$apk"
 cat "$out/SHA256SUMS.txt"
