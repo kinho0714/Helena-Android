@@ -19,8 +19,8 @@ android {
         applicationId = "br.com.helena.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = if (localPreview) 59 else 23
-        versionName = if (localPreview) "0.8.6" else "0.6.5"
+        versionCode = if (localPreview) 60 else 23
+        versionName = if (localPreview) "0.8.7" else "0.6.5"
         buildConfigField("boolean", "LOCAL_MODELS", localPreview.toString())
         manifestPlaceholders["helenaAppName"] = "laCreme"
     }

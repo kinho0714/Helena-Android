@@ -84,7 +84,8 @@ internal class WorkflowRunner(directory: File, private val chat: HelenaChat, pri
     fun currentTeam(): List<TeamMember> = runCatching { chat.toolWorld?.invoke()?.team }.getOrNull().orEmpty()
 
     private val store = WorkflowStore(directory)
-    private val engine = WorkflowEngine(store, port)
+    // 0.8.7 PRE R1 · Durabilidade dos efeitos atrás de chave interna (desligada por padrão), lida a cada envio.
+    private val engine = WorkflowEngine(store, port, durable = { Orq087Flag.read(chat.getApplication()) })
 
     var definitions by mutableStateOf(WorkflowLibraryState())
         private set
