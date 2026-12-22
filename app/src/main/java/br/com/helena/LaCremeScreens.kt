@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.Today
 import androidx.compose.material.icons.automirrored.outlined.NoteAdd
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -42,7 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 internal enum class WorkspaceSection(val title: String) {
-    HELENA("Helena"), TABS("Abas"), PROJECTS("Projetos"), MEMORY("Memória")
+    HELENA("Helena"), TODAY("Hoje"), TABS("Abas"), PROJECTS("Projetos"), MEMORY("Memória")
 }
 
 @Composable
@@ -67,7 +68,7 @@ internal fun WorkspaceDock(
                 val enabled = when (section) {
                     WorkspaceSection.TABS -> tabsEnabled
                     WorkspaceSection.PROJECTS -> projectsEnabled
-                    WorkspaceSection.HELENA, WorkspaceSection.MEMORY -> true
+                    WorkspaceSection.HELENA, WorkspaceSection.TODAY, WorkspaceSection.MEMORY -> true
                 }
                 val tint by animateColorAsState(
                     when {
@@ -91,6 +92,7 @@ internal fun WorkspaceDock(
                     Icon(
                         when (section) {
                             WorkspaceSection.HELENA -> Icons.Outlined.ChatBubbleOutline
+                            WorkspaceSection.TODAY -> Icons.Outlined.Today
                             WorkspaceSection.TABS -> Icons.Outlined.Layers
                             WorkspaceSection.PROJECTS -> Icons.Outlined.FolderOpen
                             WorkspaceSection.MEMORY -> Icons.Outlined.AccountTree

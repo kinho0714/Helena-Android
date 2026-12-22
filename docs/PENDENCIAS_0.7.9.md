@@ -1,0 +1,46 @@
+# Pendências e revisão · 0.7.9
+
+## Tabela da REVISAO_0.7.8_para_0.7.9
+
+Nenhum item foi marcado como resolvido só por inspeção: cada linha cita o teste executado nesta entrega (329 testes, 0 falhas). A coluna final é o que só o aparelho confirma.
+
+| Item | Evidência | Teste executado | Comportamento observado | Alteração feita | Pendência física |
+|---|---|---|---|---|---|
+| **Base declarada** (33 classes / 289 / 0 / 0 / 3) | Execução da base intacta antes de qualquer mudança: 33 / 289 / 0 / 0 / 3 | Suíte completa, antes e depois | 36 classes / 329 testes / 0 falhas / 0 erros / 3 ignorados (os mesmos 3, que exigem dados reais do usuário) | +40 testes em 3 classes novas; nenhum teste anterior alterado ou removido | — |
+| **Revisão offline e atualização com zEric; 1/1 e 3/3 após troca de projeto, conversa e processo** | Testes 0.7.8 inalterados e verdes depois de o motor virar grafo | `updateTemplateRunsEndToEndWithManualSendAndProjectSwitch`, `offlineTemplateConsolidatesAndFirstStepDataInfluencesOutput`, `appKilledBeforeAndAfterSendIsReconciledWithoutDuplicates`, `officeReturnGoesToTheOriginConversation` | Mesma execução e mesma tarefa após recriar o motor; 1/1 e 3/3; entrega na conversa de origem | Motor passou a resolver dependências (necessário para ramos); fluxos lineares seguem idênticos | Fluxo do zEric com aba real, troca para Aurora II e fechar pelos recentes (CHECKLIST passo 9) |
+| **Fatos registrados × sugestões no briefing** | Seções separadas no briefing 1.1.0 | `briefingDeclaresDataInputsAndKeepsRegisteredApartFromSuggestions` | "Tarefas registradas" antes de "Sugestões (não registradas)" | Nenhuma nesta versão | Conferir o texto na aprovação com dados reais |
+| **Versões de skills congeladas** (cancelar e reiniciar; sem migração silenciosa) | Execução guarda a versão; fluxo MCP guarda o contrato da ferramenta | `revocationAndVersionChangeBlockResume`, `changingContentSchemaPermissionOrProjectInvalidatesApproval`, `restoreOfToolFlowNeedsReviewAndNeverReactivates` | Versão nova → Continuar recusado; contrato MCP novo → aprovação recusada ("contrato") e fluxo bloqueado até revisão | Mesma regra estendida às ferramentas MCP (hash do esquema) | Atualizar uma skill com execução aberta e conferir a mensagem |
+| **Limites 3.000 / 6.000 / 12.000; aviso de truncamento; argumentos estruturados truncados nunca executados** | `clipWorkflowText` anexa "trecho truncado: N caracteres omitidos"; `mcpArguments` não corta | `limitsWarnOnTruncationAndOverLimitArgumentsAreNeverSent`, `schemaSubsetAndArguments` | 6.000 e 12.000 com aviso; argumento MCP de 3.001 caracteres: sem hash de aprovação, recusado, 0 chamadas | Argumentos de ferramenta não passam por `clipWorkflowText`: acima do limite viram problema visível ("escolha um trecho menor") | Colar texto longo no campo da aprovação e ver o contador em vermelho |
+| **Sugestão por palavras-chave, separada da execução, nunca atribuída ao modelo** | Texto fixo "Regra por palavras-chave da laCreme (não é decisão do modelo)" na central e no Terminal | `suggestionExplainsItsRuleAndNeverClaimsTheModel`, `terminalListsAgentsToolsAndSuggestionsPerProject`, `suggestionsOnlyPointToSavedEnabledFlows` | Sugestão nunca executa; pedido privado/offline fica no aparelho; ferramenta só onde ativa | Nova sugestão de executor reaproveita a regra; alternativa offline preservada | Ler o cartão com TalkBack |
+| **Backup v5** | Formato inalterado; integrações, tokens e pareamentos não entram | `backupV5CarriesFlowDefinitionsOnlyAndV4StillReads`, `integrationsAndPairingsNeverEnterTheBackup`, `restoreOfToolFlowNeedsReviewAndNeverReactivates` | Restaurar v5 ou anterior não reativa servidor, projeto ou pareamento; fluxo com etapa MCP volta bloqueado | Nenhuma no formato (continua v5) | Exportar na 0.7.8, atualizar e restaurar num perfil de teste |
+| **Perfis isolados** | Sem mudança em perfis Web/sessões; cookies das abas nunca exportados | `OfficeTest.twoTabsFromSameProviderHaveDifferentLinksAndProfiles`, `profileIsResolvedFromExistingTabWithoutRestoringAnEmail` | Inalterado | Central mostra o perfil só quando não é ID interno | Abas logadas intactas após atualizar |
+| **Autorização do Terminal por sessão** | Novos comandos usam a mesma autorização | `nothingIsReadBeforeAuthorizationAndRevocationBlocksAgain`, `terminalListsAgentsToolsAndSuggestionsPerProject` | Sem autorizar, `ferramentas` não lista nada | `agentes`, `ferramentas`, `sugerir` (somente leitura) | Autorizar, trocar de projeto, reiniciar |
+| **Retorno do segundo plano** | Canal da CLI desliga sozinho (15 min sem uso e ao fechar o app); agendamento verificado a cada minuto com o app aberto, com atraso mostrado | `scheduleCreatesOneDedupedSuggestionAndShowsAndroidDelay`, `restartDuringCallBecomesUncertain` | Chamada interrompida → Conferência; atraso "verificado N min depois" | Sem serviço novo em segundo plano (sem WorkManager), por bateria | Deixar o app em segundo plano 20 min e voltar: canal desligado, sugestão com atraso |
+| **Aba real do zEric** | Fluxo assistido inalterado | `zEricBriefingFromTerminalKeepsAssistedFlowAndRecordsOneOfOne` | Inalterado | Nenhuma | CHECKLIST passo 9 |
+| **TalkBack, teclado, modo avião, temperatura** | Regiões vivas no contador da demonstração e nas mensagens; botões de 48 dp; campos com `imePadding` | Renders `docs/renders_0.7.9/` (Robolectric, fora da entrega) | Telas legíveis a 360 dp; 3 ajustes feitos | Botões da central em coluna; rótulos mais curtos | Fonte grande, teclado aberto na aprovação, modo avião (MCP externo falha como "rede", demo local funciona), A14 quente com dois ramos |
+| **Extensões paralelas, condicionais e por horário (validar em separado)** | Testes próprios, separados dos lineares | `branchFailureLetsOtherBranchFinishAndRetryRedoesOnlyTheFailure`, `thermalPauseStopsBothBranches`, `conditionsSkipOrRunOnStateAndTypedField`, `validationBlocksUnsafeGraphs`, `scheduleCreatesOneDedupedSuggestionAndShowsAndroidDelay` | Ramo B termina quando A falha; repetir refaz só a falha; térmica para os dois; condição falsa pula com motivo; ciclos bloqueados; uma sugestão por horário | Novas | Modelo "Revisão em dois ramos" no A14 frio e quente; horário a 2 min do atual |
+| **Robolectric não substitui o A14** | Renders são de JVM | — | — | — | Todo o CHECKLIST_A14_0.7.9.md |
+
+## Auditoria da base 0.7.8
+
+- O motor percorria as etapas em ordem e parava na primeira que não podia rodar. Para ramos, passou a escolher a próxima etapa pronta pelas dependências; uma etapa que não inicia não interrompe mais o ciclo antes de conferir o outro ramo (achado durante os testes de ramo, corrigido antes da entrega).
+- **Continuar** reiniciava só a primeira etapa com falha; com ramos, reinicia todas as que falharam e respeita a espera (`retryAt`) de cada uma.
+- A extensão privada `WorkflowStep.external` virou propriedade do modelo, usada também pela validação e pela tela.
+- Nenhuma falha nova da base 0.7.8 foi confirmada nos testes herdados.
+
+## Pendências abertas
+
+- **Validação física no A14** (CHECKLIST_A14_0.7.9.md): Termux real, `adb forward` no PC, TalkBack, teclado, modo avião e temperatura.
+- **MCP**: sem OAuth (use token estático), sem stdio, sem stream `GET` do servidor, sem retomada por `Last-Event-ID`, sem tasks, recursos ou prompts. Esquemas com listas/objetos aninhados ficam bloqueados (com explicação). Nenhum servidor de terceiros foi testado (sem conta e sem custo); compatibilidade conferida contra a especificação e contra dois servidores próprios.
+- **Agendamento** só com o app aberto (verificação a cada minuto). Sem alarme exato nem WorkManager nesta versão.
+- **Ramos**: no máximo dois (A e B), só etapas locais, uma junção. Etapas externas ficam fora dos ramos.
+- **CLI** propõe apenas fluxos salvos; não cria fluxos nem aprova nada. Um pareamento vale para um projeto.
+- O servidor de demonstração dentro do app volta a "não verificado" a cada abertura (a porta muda).
+
+## Validação do pacote
+
+- `laCreme_0.7.9_COMPLETO.zip` contém só a pasta `HelenaAndroid/` (302 arquivos): wrapper executável, fontes, recursos, testes, `tools/` (CLI, servidor de demonstração e testes), README com a seção de compilação e `docs/` com todos os relatórios.
+- Extraído numa pasta vazia e compilado só com o wrapper incluído (mais `local.properties` com o caminho do SDK e o espelho externo do Maven, ambos fora do pacote): `-PhelenaPreview=true :app:testDebugUnitTest :app:assembleDebug` → **36 classes, 329 testes, 0 falhas, 3 ignorados**; APK de teste 0.7.9 (51). Os três scripts Node também passaram a partir da extração.
+- Excluídos: `.git`, `.gradle`, `.kotlin`, `.idea`, pastas `build/`, `local.properties`, o script de espelho, APKs, chaves (`*.jks`, `*.p12`, `*.keystore`), credenciais, dados pessoais e ZIPs de versões anteriores. Varredura por chaves de API, tokens `lcp_`, chaves privadas e e-mails: só os e-mails fictícios de exemplo de `SavedWebEmailTest.kt` (herdados).
+- O único `.zip` dentro do projeto é `app/src/main/assets/Helena_Genesis_v1.0.zip`: recurso do app desde a 0.7.1.12 (pacote Genesis importado pela Helena), exigido pela compilação e por 5 testes. Não é uma entrega anterior nem um pacote aninhado de documentos.
+- O SHA-256 do ZIP é informado na resposta, fora do pacote.

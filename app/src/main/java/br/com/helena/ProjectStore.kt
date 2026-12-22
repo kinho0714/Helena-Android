@@ -30,6 +30,21 @@ internal class ProjectStore(private val context: Context) {
 
     fun read(project: ProjectDocument): String = documentFile(project.id).readText().removePrefix("\uFEFF")
 
+    @Synchronized fun createSpace(raw:String,summary:String):ProjectDocument {
+        val title=raw.trim()
+        val old=list()
+        require(old.size<MaxProjectDocuments) { "Limite de projetos atingido." }
+        require(validBrainLabel(title,96) && title.isNotBlank() && old.none{normalizedLabel(it.title)==normalizedLabel(title)}){"Use um nome único e curto."}
+        require(!containsCredential(title+" "+summary)){"Remova credenciais do resumo."}
+        val item=ProjectDocument(UUID.randomUUID().toString(),title)
+        val bytes="# $title\n\n$summary".toByteArray()
+        inspectBrainMarkdown(bytes)
+        val file=documentFile(item.id)
+        writeBrainFile(file,bytes)
+        try{saveIndex(old+item)}catch(e:Exception){file.delete();throw e}
+        return item
+    }
+
     @Synchronized
     fun importMarkdown(uri: Uri): ProjectDocument {
         val existing = list()
@@ -139,6 +154,40 @@ internal class ProjectStore(private val context: Context) {
         val file = originalForMemory(null, digest)
         if (!file.isFile || !runCatching { brainDigest(readBrainBytes(file, MaxProjectBytes)) == digest }
                 .getOrDefault(false)) writeBrainFile(file, bytes)
+    }
+
+    /** R4: remove projetos da lista ativa e apaga seus arquivos. Idempotente. */
+    @Synchronized
+    fun removeProjects(ids: Set<String>): List<ProjectDocument> {
+        val current = list()
+        val removed = current.filter { it.id in ids }
+        if (removed.isEmpty()) return emptyList()
+        saveIndex(current.filterNot { it.id in ids })
+        if (activeId in ids) check(index.edit().remove("active").commit()) {
+            "Não foi possível desselecionar o projeto ativo."
+        }
+        for (project in removed) {
+            val file = documentFile(project.id)
+            check(!file.exists() || file.delete()) { "Não foi possível apagar o arquivo do projeto." }
+        }
+        return removed
+    }
+
+    /** R4: repõe projetos de um backup privado (mescla; não apaga os atuais). */
+    @Synchronized
+    fun restoreProjects(incoming: List<Pair<ProjectDocument, File>>, active: String?): Int {
+        val current = list()
+        require(incoming.distinctBy { it.first.id }.size == incoming.size)
+        val missing = incoming.filter { (p, source) ->
+            val dest = documentFile(p.id)
+            check(!dest.exists() || sha256File(dest) == sha256File(source)) { "Conflito com uma versão local. Nada substituído." }
+            current.none { it.id == p.id }
+        }
+        for ((p, source) in missing) writeBrainFile(documentFile(p.id), readBrainBytes(source, MaxProjectBytes))
+        val merged = current + missing.map { it.first }
+        saveIndex(merged)
+        if (activeId == null) merged.find { it.id == active }?.let(::setActive)
+        return missing.size
     }
 
     private fun saveIndex(projects: List<ProjectDocument>) {

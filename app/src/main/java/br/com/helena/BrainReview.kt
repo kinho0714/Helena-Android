@@ -13,12 +13,17 @@ internal data class BrainProposal(
     val from: BrainNode? = null,
     val to: BrainNode? = null,
     val relation: BrainEdge? = null,
-    val reason: String = ""
+    val reason: String = "",
+    val topic:String = "", val targetId:String? = null, val analyzer:String = "",
+    val links: List<ProposalLink> = emptyList()
 ) {
     val conflict get() = from != null && to != null
     val title get() = to?.title ?: from?.title ?: relation?.label.orEmpty()
     val removes get() = from != null && to == null
 }
+
+/** Vínculo criado somente quando a proposta é aprovada. outgoing = do novo conhecimento para o destino. */
+internal data class ProposalLink(val nodeId: String, val label: String, val outgoing: Boolean = true)
 
 internal data class BrainRevision(
     val proposal: BrainProposal,
@@ -43,18 +48,23 @@ internal fun readBrainEdge(it: JSONObject) = BrainEdge(it.getString("id"), it.ge
 
 internal fun BrainProposal.encode() = JSONObject().put("id", id).put("source", source).put("quote", quote)
     .put("from", from?.let(::brainNodeJson)).put("to", to?.let(::brainNodeJson))
-    .put("relation", relation?.let(::brainEdgeJson)).put("reason", reason)
+    .put("relation", relation?.let(::brainEdgeJson)).put("reason", reason).put("topic",topic).put("targetId",targetId).put("analyzer",analyzer)
+    .apply { if (links.isNotEmpty()) put("links", JSONArray(links.map { JSONObject().put("node", it.nodeId).put("label", it.label).put("out", it.outgoing) })) }
 
 internal fun readBrainProposal(json: JSONObject) = BrainProposal(json.getString("id"), json.getString("source"),
     json.getString("quote"), json.optJSONObject("from")?.let(::readBrainNode),
     json.optJSONObject("to")?.let(::readBrainNode), json.optJSONObject("relation")?.let(::readBrainEdge),
-    json.getString("reason")).checked()
+    json.getString("reason"),json.optString("topic",""),json.optString("targetId","").ifBlank { null },json.optString("analyzer",""),
+    json.optJSONArray("links")?.let { array -> List(array.length()) { i -> array.getJSONObject(i).let {
+        ProposalLink(it.getString("node"), it.getString("label"), it.optBoolean("out", true)) } } }.orEmpty()).checked()
 
-internal fun BrainProposal.containsSecret() = listOf(source, quote, reason, from?.body.orEmpty(), to?.body.orEmpty(),
+internal fun BrainProposal.containsSecret() = listOf(source, quote, reason, topic, analyzer, from?.body.orEmpty(), to?.body.orEmpty(),
     from?.title.orEmpty(), to?.title.orEmpty(), relation?.evidence.orEmpty(), relation?.label.orEmpty()).any(::containsCredential)
 
 internal fun BrainProposal.checked(): BrainProposal {
     requireOfficeId(id)
+    targetId?.let(::requireOfficeId)
+    require(topic.length<=140 && analyzer.length<=64)
     require(validBrainLabel(source, 200) && quote.isNotBlank() && quote.length <= BrainBodyLimit && '\u0000' !in quote)
     require(reason.length <= 240 && reason.none(Char::isISOControl))
     require((relation != null) xor (to != null || from != null))
@@ -70,6 +80,8 @@ internal fun BrainProposal.checked(): BrainProposal {
         require(it.from != it.to && !it.generated && validBrainLabel(it.label, 64) &&
             validBrainLabel(it.evidence, 240) && it.created >= 0)
     }
+    require(links.size <= 6 && (links.isEmpty() || to != null))
+    links.forEach { requireOfficeId(it.nodeId); require(validBrainLabel(it.label, 64) && it.nodeId != to?.id) }
     require(!containsSecret()) { "Retire a possível credencial antes de criar a proposta." }
     return this
 }
@@ -86,6 +98,7 @@ internal fun readBrainProposals(json: JSONArray): List<BrainProposal> {
 
 internal fun decideBrain(graph: BrainGraph, proposal: BrainProposal, now: Long): BrainGraph {
     proposal.checked()
+    require(!graph.rejectsProposal(proposal)) { "A proposta usa um conhecimento descartado." }
     require(graph.revisions.none { it.proposal.id == proposal.id })
     val after = proposal.to
     val edge = proposal.relation
@@ -108,6 +121,11 @@ internal fun decideBrain(graph: BrainGraph, proposal: BrainProposal, now: Long):
         "Um conhecimento equivalente já existe."
     }
     val applied = proposal.copy(to = after?.copy(updated = maxOf(now, after.created)), relation = edge?.copy(created = now))
+    if (proposal.removes) {
+        val trashed = graph.moveToTrash(setOf(requireNotNull(key)), now)
+        return trashed.copy(revisions = (trashed.revisions + BrainRevision(applied, now)).takeLast(BrainRevisionLimit))
+            .event("Proposta aprovada", requireNotNull(proposal.from), now).validated()
+    }
     val next = graph.copy(nodes = if (key == null) graph.nodes else graph.nodes.filterNot { it.id == key } + listOfNotNull(applied.to),
         edges = if (edge == null) graph.edges else graph.edges + applied.relation!!,
         revisions = (graph.revisions + BrainRevision(applied, now)).takeLast(BrainRevisionLimit))
@@ -128,7 +146,18 @@ internal fun reverseBrain(graph: BrainGraph, id: String, now: Long): BrainGraph 
         }
     }
     if (edge != null) require(graph.edges.find { it.id == edge.id } == edge) { "A relação já foi alterada." }
-    if (change.removes) require(graph.nodes.none { it.id == change.from?.id }) { "Este nó foi recriado." }
+    if (change.removes) {
+        val root = requireNotNull(change.from)
+        val item = graph.trash.firstOrNull { it.id == root.id }
+        if (item != null) {
+            require(item.root == root) { "O conhecimento mudou desde a proposta." }
+            return graph.restoreTrash(setOf(item.id), now).graph.copy(revisions = graph.revisions.map {
+                if (it.proposal.id == id) it.copy(reversedAt = maxOf(now, it.appliedAt)) else it
+            }).validated()
+        }
+        require(!graph.isDiscarded(root.id) && graph.nodes.none { it.id == root.id }) { "O nó foi recriado ou descartado." }
+    }
+    require(!graph.rejectsProposal(change)) { "A revisão envolve conhecimento descartado." }
     val subject = after ?: change.from ?: graph.nodes.first { it.id == edge?.from }
     return graph.copy(
         nodes = if (edge != null) graph.nodes else graph.nodes.filterNot { it.id == after?.id } + listOfNotNull(change.from),
@@ -175,9 +204,10 @@ internal fun brainFact(graph: BrainGraph, title: String, quote: String, kind: Br
     val previous = old.singleOrNull()
     val next = BrainNode(previous?.id ?: brainId("fact:${brainSearchText(cleaned)}"), cleaned,
         quote.trim(), previous?.kind ?: kind, previous?.origin ?: BrainOrigin.USER, source, previous?.created ?: now, maxOf(now, previous?.created ?: now))
+
     val key = brainId("suggest:${next.id}:${brainDigest(quote.toByteArray())}:$source")
     return BrainProposal(key, source, quote, previous, next,
-        reason = if (previous == null) "Trecho encontrado na fonte" else "Mesmo título com conteúdo diferente").checked()
+        reason = if (previous == null) "Trecho encontrado na fonte" else "Mesmo título com conteúdo diferente").checked().takeUnless(graph::rejectsProposal)
 }
 
 internal fun documentCandidates(graph: BrainGraph, doc: BrainDocument, chunk: String, now: Long): List<BrainProposal> =
@@ -187,12 +217,18 @@ internal fun documentCandidates(graph: BrainGraph, doc: BrainDocument, chunk: St
         val key = match.groupValues[1]
         val actual = key.substringAfter(" — ", "")
         val kind = when (brainSearchText(key.substringBefore(" — "))) {
+            "ferramenta" -> BrainKind.TOOL
+            "funcionario" -> BrainKind.EMPLOYEE
             "projeto" -> BrainKind.PROJECT
             "entidade", "pessoa" -> BrainKind.PERSON
             "decisao" -> BrainKind.DECISION
+            "pendencia", "tarefa" -> BrainKind.TASK
             "objetivo" -> BrainKind.GOAL
             "tecnologia" -> BrainKind.TECHNOLOGY
             "conceito" -> BrainKind.CONCEPT
+            "documento", "arquivo", "fonte" -> BrainKind.REFERENCE
+            "estado", "situacao", "status" -> BrainKind.STATE
+            "resultado" -> semanticKind(clean,BrainKind.STATE)
             "conhecimento" -> BrainKind.KNOWLEDGE
             else -> return@mapNotNull null
         }
@@ -216,10 +252,16 @@ internal fun parseBrainModel(graph: BrainGraph, doc: BrainDocument, chunk: Strin
         val quote = literalBrainQuote(chunk, requested)
             ?: throw IllegalArgumentException("O trecho citado não existe na fonte da seção atual.")
         val title = requireNotNull(item.get("titulo") as? String).trim()
-        require(title.length in 3..100 && brainSearchText(title) in brainSearchText(quote)) { "O título precisa aparecer no trecho citado." }
-        val kind = BrainKind.valueOf(requireNotNull(item.get("categoria") as? String))
+        val normalizedTitle = brainSearchText(title)
+        require(title.length in 3..100 && normalizedTitle.isNotBlank() &&
+            (normalizedTitle in brainSearchText(quote.replace("**", "").replace("__", "")) ||
+                normalizedTitle in brainSearchText(quote))) { "O título precisa aparecer no trecho citado." }
+        val label = requireNotNull(item.get("categoria") as? String).trim()
+        val kind = requireNotNull(BrainKind.entries.singleOrNull {
+            it.name.equals(label, ignoreCase = true) || brainSearchText(it.title) == brainSearchText(label)
+        })
         require(kind in setOf(BrainKind.PROJECT, BrainKind.PERSON, BrainKind.KNOWLEDGE, BrainKind.TECHNOLOGY,
-            BrainKind.CONCEPT, BrainKind.DECISION, BrainKind.GOAL, BrainKind.TASK, BrainKind.RESULT))
+            BrainKind.CONCEPT, BrainKind.DECISION, BrainKind.GOAL, BrainKind.TASK, BrainKind.RESULT, BrainKind.EMPLOYEE, BrainKind.TOOL, BrainKind.STATE, BrainKind.REFERENCE))
         val fact = brainFact(graph, title, quote, kind, source, now)
         val rawReference = item.opt("relacionar")
         val reference = when (rawReference) {
@@ -335,10 +377,18 @@ internal fun literalBrainQuote(source: String, quote: String): String? {
     val words = quote.split(Regex("""\s+""")).filter(String::isNotBlank)
     if (words.isEmpty()) return null
     val pattern = words.joinToString("""\s+""") { Regex.escape(it) }
-    return Regex(pattern).find(source)?.value?.takeIf { it.length <= 400 }
+    Regex(pattern).find(source)?.value?.takeIf { it.length <= 400 }?.let { return it }
+    // Match only paired emphasis in the source. Always retain the original span.
+    val delimiters = Regex("""(\*\*|__)([^\n]+?)\1""").findAll(source).flatMap {
+        sequenceOf(it.range.first, it.range.first + 1, it.range.last - 1, it.range.last)
+    }.toSet()
+    val offsets = source.indices.filterNot { it in delimiters }
+    val plain = buildString { offsets.forEach { append(source[it]) } }
+    val hit = Regex(pattern).find(plain) ?: return null
+    return source.substring(offsets[hit.range.first], offsets[hit.range.last] + 1).takeIf { it.length <= 400 }
 }
 
-internal data class BrainBatch(val proposals: List<BrainProposal>, val rejected: Int)
+internal data class BrainBatch(val proposals: List<BrainProposal>, val rejected: Int, val duplicates: Int = 0)
 
 internal fun parseBrainBatch(graph: BrainGraph, doc: BrainDocument, source: String,
     candidates: List<BrainNode>, answer: String, now: Long): BrainBatch {
@@ -349,13 +399,13 @@ internal fun parseBrainBatch(graph: BrainGraph, doc: BrainDocument, source: Stri
     val array = try { strictJsonObject("{\"items\":$body}").getJSONArray("items") }
         catch (_: Exception) { throw IllegalArgumentException("A seção retornou JSON inválido. Retome para tentar novamente.") }
     var rejected = (array.length() - 8).coerceAtLeast(0)
+    var existing = 0
     val proposals = (0 until minOf(array.length(), 8)).flatMap { index ->
-        try { parseBrainModel(graph, doc, source, candidates, "[${array.getJSONObject(index)}]", now) }
+        try { parseBrainModel(graph, doc, source, candidates, "[${array.getJSONObject(index)}]", now).also { if (it.isEmpty()) existing++ } }
         catch (_: IllegalArgumentException) { rejected++; emptyList() }
         catch (_: org.json.JSONException) { rejected++; emptyList() }
     }
-    if (array.length() > 0 && rejected >= array.length()) {
-        throw IllegalArgumentException("Nenhuma proposta pôde ser comprovada nesta seção. Retome ou escolha outro analisador.")
-    }
-    return BrainBatch(proposals.distinctBy(BrainProposal::id), rejected)
+
+    val unique = proposals.distinctBy(BrainProposal::id)
+    return BrainBatch(unique, rejected, existing + proposals.size - unique.size)
 }

@@ -55,3 +55,16 @@ internal fun resolveDelegationArtifact(directory: File, artifact: DelegationArti
     require(file.length() == artifact.bytes) { "O tamanho do arquivo mudou." }
     return file
 }
+
+internal fun copyVerifiedImage(source:File,target:File,artifact:DelegationArtifact) {
+    require(artifact.mime in ImageFormats && source.length()==artifact.bytes && !target.exists())
+    val limit=delegationFileLimit(artifact.mime)
+    verifyTaskFile(source,artifact.mime,limit,artifact.digest)
+    target.parentFile?.mkdirs()
+    val partial=File(target.parentFile,target.name+".partial")
+    try {
+        source.copyTo(partial,overwrite=true)
+        verifyTaskFile(partial,artifact.mime,limit,artifact.digest)
+        check(partial.renameTo(target))
+    } finally { partial.delete() }
+}

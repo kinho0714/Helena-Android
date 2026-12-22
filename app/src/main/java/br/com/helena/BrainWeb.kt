@@ -83,6 +83,7 @@ internal fun BrainWebDialog(store: BrainStore, request: BrainWebRequest, openTab
             scope.launch {
                 try {
                     val saved = withContext(Dispatchers.IO) {
+                        require(store.isActiveDocument(request.document)) { "O documento não está ativo na memória." }
                         val graph = store.load()
                         val proposals = parseBrainModel(graph, request.document, current.text, current.candidates, answer, System.currentTimeMillis())
                         withContext(NonCancellable) {

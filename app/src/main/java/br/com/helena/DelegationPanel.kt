@@ -31,8 +31,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
@@ -81,6 +81,8 @@ internal fun DelegationPanel(
     var importToken by rememberSaveable { mutableStateOf<String?>(null) }
     var exportId by rememberSaveable { mutableStateOf<String?>(null) }
     val selected = queue.tasks.firstOrNull { it.id == selectedId }
+    // 0.8.4 · Nome do projeto só para exibição (leitura do índice existente; nada é gravado).
+    val projectTitle = remember(projectId) { projectId?.let { id -> runCatching { ProjectStore(context).list().firstOrNull { it.id == id }?.title }.getOrNull() } }
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val token = importToken?.split("/")
         importToken = null
@@ -122,7 +124,10 @@ internal fun DelegationPanel(
             queue = queue, request = request, close = back,
             onRequest = { request = it.take(MaxDelegationRequest) },
             plan = {
-                scope.launch {
+                // 0.8.4.1 · 005 · Mesma tarefa aberta no projeto: abre a existente (sem duplicar na retomada).
+                val existing = existingOpenTask(queue.tasks, projectId, request.trim())
+                if (existing != null) { composing = false; selectedId = existing.id; request = "" }
+                else if (!queue.busy) scope.launch {
                     queue.add(request, projectId, candidates()) { id ->
                         composing = false
                         selectedId = id
@@ -133,7 +138,7 @@ internal fun DelegationPanel(
             }
         )
         selected != null -> TaskDetailPanel(
-            queue = queue, task = selected, blocked = blocked, close = back,
+            queue = queue, task = selected, projectTitle = projectTitle ?: if (projectId == null) null else "Projeto", blocked = blocked, close = back,
             choosePeer = { stageId -> choosing = stageId },
             openWorker = openWorker, media = media, export = export,
             manualText = manualText, onManualText = { manualText = it.take(MaxDelegationText) },
@@ -161,6 +166,7 @@ internal fun DelegationPanel(
             }
         )
         else -> QueuePanel(
+            visibleTasks=tasksInSpace(queue.tasks,projectId), projectTitle = projectTitle ?: if (projectId == null) null else "Projeto",
             queue = queue, close = back,
             openTask = { id -> selectedId = id; paid = false; manualText = "" },
             create = { composing = true }
@@ -196,19 +202,19 @@ private fun DelegationScreen(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
-    Dialog(onDismissRequest = { if (!busy) close() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    WorkspaceOverlay({ if (!busy) close() }) {
         Surface(Modifier.fillMaxSize(), color = scheme.background) {
-            Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+            Column(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = close, enabled = !busy) { Icon(closeIcon, contentDescription = closeLabel) }
-                    Text("Equipe da Helena", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
+                    Text("Tarefas", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
                         color = scheme.onSurfaceVariant)
                 }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 content()
                 bottom?.let { bar ->
                     Surface(color = scheme.surface, tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(horizontal = 18.dp, vertical = 10.dp), content = bar)
+                        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 10.dp), content = bar)
                     }
                 }
             }
@@ -217,10 +223,11 @@ private fun DelegationScreen(
 }
 
 @Composable
-private fun QueuePanel(queue: HelenaOrchestrator, close: () -> Unit, openTask: (String) -> Unit, create: () -> Unit) {
+private fun QueuePanel(visibleTasks:List<DelegationTask>, projectTitle: String?, queue: HelenaOrchestrator, close: () -> Unit, openTask: (String) -> Unit, create: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    val groups = queue.tasks.groupBy(::queueGroup)
-    val running = queue.tasks.count { it.state == DelegationState.RUNNING }
+    // 0.8.4 · Prioridade: aguardam você → em andamento → concluídas; canceladas recolhidas no fim.
+    val groups = groupTasks(visibleTasks)
+    val waiting = groups.firstOrNull { it.first == V84TaskBucket.ACTION }?.second?.size ?: 0
     DelegationScreen(
         closeIcon = Icons.Default.Close, closeLabel = "Fechar", busy = queue.busy, close = close,
         bottom = {
@@ -233,48 +240,41 @@ private fun QueuePanel(queue: HelenaOrchestrator, close: () -> Unit, openTask: (
     ) {
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(horizontal = 4.dp)) {
                     Text("Tarefas da Helena", style = MaterialTheme.typography.headlineMedium.copy(fontFamily = DelegationSerif),
                         letterSpacing = (-.6).sp)
                     Text(
-                        if (queue.tasks.isEmpty()) "Delegue um pedido à equipe e acompanhe cada etapa."
-                        else "${queue.tasks.size} tarefas · $running em execução",
+                        (projectTitle ?: "Conversa geral") + " · " + when {
+                            visibleTasks.isEmpty() -> "delegue um pedido e acompanhe cada etapa"
+                            waiting > 0 -> if (waiting == 1) "1 aguarda você" else "$waiting aguardam você"
+                            else -> "nada aguarda você agora"
+                        },
                         style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant
                     )
                 }
             }
             queue.error?.let { error -> item { DelegationNotice(error) } }
-            if (queue.tasks.isEmpty()) item {
-                Column(Modifier.fillMaxWidth().padding(top = 28.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(Modifier.size(96.dp).clip(CircleShape).background(scheme.surfaceContainerHigh), contentAlignment = Alignment.Center) {
-                        Text("·", style = MaterialTheme.typography.displaySmall.copy(fontFamily = DelegationSerif), color = ActivityLavender)
-                    }
-                    Text(if (queue.ready) "A fila está vazia" else "Preparando a fila…", style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold)
-                    Text("A Helena monta o plano neste aparelho. Você revisa cada etapa antes de qualquer envio.",
-                        style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
-                }
+            if (visibleTasks.isEmpty()) item {
+                LaCremeEmpty(if (queue.ready) "Nenhuma tarefa aqui" else "Preparando a fila…",
+                    "A Helena monta o plano neste aparelho. Você revisa quem executa e o texto de cada etapa antes de qualquer envio.")
             }
-            QueueGroup.entries.forEach { group ->
-                val list = groups[group].orEmpty()
-                if (list.isNotEmpty()) {
-                    item(key = "queue-${group.name}") {
-                        Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Box(Modifier.size(width = 18.dp, height = 2.dp).background(group.accent))
-                            Text(group.title.uppercase(), style = MaterialTheme.typography.labelSmall, color = group.accent,
-                                fontWeight = FontWeight.SemiBold)
-                            Spacer(Modifier.weight(1f))
-                            Text("${list.size}", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
-                        }
+            groups.forEach { (bucket, list) ->
+                if (bucket == V84TaskBucket.CANCELLED) item(key = "queue-cancelled") {
+                    V84Details("Canceladas (${list.size})", key = "tarefas-canceladas") {
+                        LaCremeGroup { list.forEachIndexed { i, task -> if (i > 0) LaCremeDivider(inset = false)
+                            V84TaskRow(task, projectTitle) { openTask(task.id) } } }
                     }
-                    items(list, key = { "queue-task-${it.id}" }) { task ->
-                        DelegationTaskCard(task) { openTask(task.id) }
+                } else {
+                    item(key = "queue-${bucket.name}") {
+                        V84Section(bucket.title, list.size, if (bucket == V84TaskBucket.ACTION) ActivityAmber else null)
+                    }
+                    item(key = "queue-list-${bucket.name}") {
+                        LaCremeGroup { list.forEachIndexed { i, task -> if (i > 0) LaCremeDivider(inset = false)
+                            V84TaskRow(task, projectTitle) { openTask(task.id) } } }
                     }
                 }
             }
@@ -305,7 +305,7 @@ private fun ComposePanel(
             }
         }
     ) {
-        Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 22.dp, vertical = 8.dp),
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Delegar à equipe", style = MaterialTheme.typography.headlineMedium.copy(fontFamily = DelegationSerif),
                 letterSpacing = (-.6).sp)
@@ -378,6 +378,7 @@ private fun ChooseWorkerPanel(
 private fun TaskDetailPanel(
     queue: HelenaOrchestrator,
     task: DelegationTask,
+    projectTitle: String?,
     blocked: Boolean,
     close: () -> Unit,
     choosePeer: (String) -> Unit,
@@ -429,6 +430,16 @@ private fun TaskDetailPanel(
                             modifier = Modifier.fillMaxWidth(), color = stateColor
                         )
                     }
+                    // 0.8.4 · Quem, onde, o que trava e o que já saiu, sem abrir cada etapa.
+                    Surface(shape = RoundedCornerShape(16.dp), color = scheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(vertical = 4.dp)) {
+                            LaCremeDetail("Agentes", taskAgents(task).joinToString(", ").ifBlank { null })
+                            LaCremeDetail("Projeto", projectTitle ?: "Conversa geral")
+                            LaCremeDetail("Agora", taskLine(task), emphasis = if (task.state == DelegationState.FAILED) scheme.error else null)
+                        }
+                    }
+                    if (task.state != DelegationState.FAILED) current?.issue?.let { LaCremeNotice("Bloqueio: $it", tone = scheme.error) }
+                    if (task.state == DelegationState.DONE) taskResult(task)?.let { LaCremeNotice("Resultado: $it", tone = ActivityMint) }
                 }
             }
             if (!task.approved && !task.cancelled) item {
@@ -462,23 +473,29 @@ private fun TaskDetailPanel(
                     ManualIntervention(
                         task = task, current = current, queue = queue, media = media, manualText = manualText,
                         onManualText = onManualText, submitManualText = submitManualText,
-                        pickResultFile = pickResultFile, export = export, useFlowFile = useFlowFile
+                        pickResultFile = pickResultFile, export = export, useFlowFile = useFlowFile,
+                        openWorker = openWorker
                     )
                 }
             }
 
             if (task.history.isNotEmpty()) item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("HISTÓRICO", style = MaterialTheme.typography.labelSmall, color = scheme.primary, fontWeight = FontWeight.SemiBold)
-                    task.history.takeLast(12).asReversed().forEach { event ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Box(Modifier.padding(top = 6.dp).size(7.dp).clip(CircleShape).background(ActivityPeriwinkle))
-                            Column {
-                                Text(event.description, style = MaterialTheme.typography.bodySmall)
-                                Text(format.format(Date(event.at)), style = MaterialTheme.typography.labelSmall,
-                                    color = scheme.onSurfaceVariant)
-                            }
+                val events = task.history.takeLast(12).asReversed()
+                @Composable fun line(event: DelegationEvent) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(Modifier.padding(top = 6.dp).size(7.dp).clip(CircleShape).background(ActivityPeriwinkle))
+                        Column {
+                            Text(event.description, style = MaterialTheme.typography.bodySmall)
+                            Text(format.format(Date(event.at)), style = MaterialTheme.typography.labelSmall,
+                                color = scheme.onSurfaceVariant)
                         }
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    V84Section("Histórico")
+                    events.take(4).forEach { line(it) }
+                    if (events.size > 4) V84Details("Ver mais ${events.size - 4} eventos", key = "historico-tarefa-${task.id}") {
+                        events.drop(4).forEach { line(it) }
                     }
                 }
             }
@@ -573,10 +590,13 @@ private fun ManualIntervention(
     task: DelegationTask, current: DelegationStage, queue: HelenaOrchestrator, media: ImageVideoWorkflow,
     manualText: String, onManualText: (String) -> Unit, submitManualText: (DelegationStage) -> Unit,
     pickResultFile: (DelegationStage) -> Unit, export: (DelegationArtifact) -> Unit,
-    useFlowFile: (DelegationStage, java.io.File, String, String, String?) -> Unit
+    useFlowFile: (DelegationStage, java.io.File, String, String, String?) -> Unit,
+    openWorker: (WorkerRoute) -> Unit = {}
 ) {
     val scheme = MaterialTheme.colorScheme
+    val clipboard = LocalContext.current.getSystemService(android.content.ClipboardManager::class.java)
     val responsible = current.route
+    val transferScope=rememberCoroutineScope()
     val dependencyFiles = task.stages.filter { it.id in current.dependsOn }.mapNotNull { it.artifact }
     Surface(shape = RoundedCornerShape(22.dp), color = ActivityAmber.copy(alpha = .12f),
         border = BorderStroke(1.dp, ActivityAmber.copy(alpha = .55f)), modifier = Modifier.fillMaxWidth()) {
@@ -587,9 +607,34 @@ private fun ManualIntervention(
             dependencyFiles.forEach { artifact ->
                 TextButton(enabled = !queue.busy, onClick = { export(artifact) }) { Text("Salvar imagem da etapa anterior") }
             }
+            if(dependencyFiles.size==1 && responsible?.link?.kind==OfficeKind.WEB && current.kind==Deliverable.VIDEO &&
+                media.tabs().any { it.id==responsible.link.target }) {
+                Button(enabled=!queue.busy && !media.working && !media.hasPendingTask,onClick={
+                    transferScope.launch { queue.prepareVideo(task.id,current.id,media) }
+                }){ Text("Preparar imagem para ${responsible.name}") }
+                if(media.job?.imageDigest==dependencyFiles.first().digest)
+                    Text("No chat, continue o fluxo de vídeo. Depois volte aqui para registrar o resultado.")
+            }
             if (dependencyFiles.isNotEmpty()) Text("Na aba de destino, anexe a imagem salva antes de pedir o vídeo.",
                 style = MaterialTheme.typography.bodySmall)
             if (current.kind == Deliverable.TEXT) {
+                // 0.7.4 · Fluxo assistido de aba web: a laCreme copia o pedido e abre a aba; você envia na
+                // conta e traz a resposta. Nada é enviado ou lido da conta web sem a sua ação.
+                if (responsible?.link?.kind == OfficeKind.WEB) {
+                    Text("1. Copie o pedido e abra ${responsible.name}. 2. Cole e envie na aba. 3. Copie a resposta e volte aqui.",
+                        style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(enabled = !queue.busy, onClick = {
+                            clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Pedido da Helena", current.instruction))
+                            openWorker(responsible)
+                        }) { Text("Copiar pedido e abrir aba") }
+                        TextButton(enabled = !queue.busy, onClick = {
+                            clipboard?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(null)?.toString()
+                                ?.takeIf { it.isNotBlank() && it.trim() != current.instruction.trim() }
+                                ?.let { onManualText(it.take(MaxDelegationText)) }
+                        }) { Text("Colar resposta") }
+                    }
+                }
                 OutlinedTextField(manualText, onManualText, label = { Text("Resultado conferido") },
                     modifier = Modifier.fillMaxWidth(), maxLines = 5)
                 TextButton(enabled = manualText.isNotBlank() && !queue.busy, onClick = { submitManualText(current) }) {

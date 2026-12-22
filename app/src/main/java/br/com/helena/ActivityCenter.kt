@@ -17,6 +17,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -51,7 +52,7 @@ internal enum class ActivityGroup(val title: String, val accent: Color) {
     DOWNLOADS("Downloads e modelos", ActivityMint),
     MEMORY("Memória", ActivityLavender),
     BENCHMARKS("Benchmarks", ActivityPeach),
-    OFFICE("Escritório", ActivityPeriwinkle),
+    OFFICE("Equipe", ActivityPeriwinkle),
     OTHER("Outras", ActivityRose)
 }
 
@@ -110,7 +111,7 @@ internal fun ActivityCenter(tasks: BackgroundTasks, allOffice: List<DelegationTa
     val office = allOffice.filter { tasks.officeVisible(it.id) }
     val doneIds = records.filter { it.status == WorkStatus.DONE }.map { it.id } +
         office.filter { it.state == DelegationState.DONE }.map { "office-task:${it.id}" }
-    val failedIds = records.filter { it.status in setOf(WorkStatus.FAILED, WorkStatus.CANCELLED) }.map { it.id } +
+    val failedIds = records.filter { it.status == WorkStatus.CANCELLED }.map { it.id } +
         office.filter { it.state == DelegationState.CANCELLED }.map { "office-task:${it.id}" }
     var choosing by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf(emptySet<String>()) }
@@ -127,76 +128,82 @@ internal fun ActivityCenter(tasks: BackgroundTasks, allOffice: List<DelegationTa
         dismissButton = { TextButton(onClick = { confirmation = emptySet() }) { Text("Voltar") } })
     val running = records.count { it.status == WorkStatus.RUNNING } +
         office.count { it.state == DelegationState.RUNNING }
-    val waiting = records.count { it.status in setOf(WorkStatus.MANUAL, WorkStatus.PAUSED, WorkStatus.FAILED) } +
-        office.count { it.state in setOf(DelegationState.MANUAL, DelegationState.PAUSED, DelegationState.FAILED) }
+    // 0.8.6 · Falha deixa de ser somada a "espera você": cada estado tem a sua contagem e a sua palavra.
+    val waiting = records.count { it.status in setOf(WorkStatus.MANUAL, WorkStatus.PAUSED) } +
+        office.count { it.state in setOf(DelegationState.MANUAL, DelegationState.PAUSED, DelegationState.PLANNING) }
+    val failed = records.count { it.status == WorkStatus.FAILED } + office.count { it.state == DelegationState.FAILED }
     val finished = records.count { it.status == WorkStatus.DONE } + office.count { it.state == DelegationState.DONE }
-    val byGroup = records.groupBy(::activityGroup)
+    val byGroup = records.sortedBy { visual086WorkRank(it.status) }.groupBy(::activityGroup)
     val noWork = records.isEmpty() && office.isEmpty()
 
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        // 0.8.1 · Um título e uma contagem; limpeza no menu ⋮; o que espera você vem primeiro.
+        var cleanup by remember { mutableStateOf(false) }
+        Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar") }
-            Text("Central de atividades", style = MaterialTheme.typography.labelLarge, color = scheme.onSurfaceVariant)
+            Column(Modifier.weight(1f)) {
+                Text("Atividade", style = MaterialTheme.typography.headlineSmall)
+                Text(when {
+                    noWork -> "Nada foi iniciado ainda"
+                    waiting > 0 -> if (waiting == 1) "1 espera você" else "$waiting esperam você"
+                    failed > 0 -> if (failed == 1) "1 falhou" else "$failed falharam"
+                    running > 0 -> "$running em andamento"
+                    else -> "Nada pendente"
+                }, style = MaterialTheme.typography.bodySmall, color = when { waiting > 0 -> ActivityPeach; failed > 0 -> ActivityRose; else -> scheme.onSurfaceVariant })
+            }
+            if (doneIds.isNotEmpty() || failedIds.isNotEmpty()) Box {
+                IconButton(onClick = { cleanup = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "Limpar histórico") }
+                DropdownMenu(cleanup, { cleanup = false }) {
+                    DropdownMenuItem(text = { Text(if (choosing) "Cancelar seleção" else "Selecionar registros") },
+                        onClick = { cleanup = false; choosing = !choosing; selected = emptySet() })
+                    DropdownMenuItem(text = { Text("Limpar concluídas") }, enabled = doneIds.isNotEmpty(),
+                        onClick = { cleanup = false; confirmation = doneIds.toSet() })
+                    DropdownMenuItem(text = { Text("Limpar canceladas") }, enabled = failedIds.isNotEmpty(),
+                        onClick = { cleanup = false; confirmation = failedIds.toSet() })
+                    DropdownMenuItem(text = { Text("Limpar todo o histórico") },
+                        onClick = { cleanup = false; confirmation = (doneIds + failedIds).toSet() })
+                }
+            }
         }
         LazyColumn(
             Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("O escritório", style = MaterialTheme.typography.headlineMedium.copy(fontFamily = ActivitySerif),
-                        letterSpacing = (-.6).sp)
-                    Text(
-                        if (noWork) "Nada foi iniciado ainda."
-                        else "$running em andamento · $waiting aguardando você · $finished concluídas",
-                        style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant
-                    )
+            if (choosing) item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (selected.isEmpty()) "Marque os registros" else "${selected.size} marcados", Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyMedium)
+                    TextButton(onClick = { choosing = false; selected = emptySet() }) { Text("Cancelar") }
+                    Button(enabled = selected.isNotEmpty(), onClick = { confirmation = selected }) { Text("Excluir") }
                 }
             }
-            if (doneIds.isNotEmpty() || failedIds.isNotEmpty()) item {
-                Row(Modifier.horizontalScroll(rememberScrollState())) {
-                    TextButton(onClick = { choosing = !choosing; selected = emptySet() }) {
-                        Text(if (choosing) "Cancelar seleção" else "Selecionar")
-                    }
-                    if (choosing) TextButton(enabled = selected.isNotEmpty(), onClick = { confirmation = selected }) {
-                        Text("Excluir selecionadas (${selected.size})")
-                    }
-                    else {
-                        TextButton(onClick = { confirmation = (doneIds + failedIds).toSet() }) { Text("Limpar histórico") }
-                        TextButton(enabled = doneIds.isNotEmpty(), onClick = { confirmation = doneIds.toSet() }) { Text("Concluídas") }
-                        TextButton(enabled = failedIds.isNotEmpty(), onClick = { confirmation = failedIds.toSet() }) { Text("Falhas e canceladas") }
-                    }
-                }
-            }
-            if (!noWork) item { ActivityTiles(running, waiting, finished) }
+            if (!noWork) item { ActivitySummary(running, waiting, failed, finished) }
             if (noWork) item { ActivityEmpty() }
             ActivityGroup.entries.forEach { group ->
                 val groupRecords = byGroup[group].orEmpty()
-                val groupOffice = if (group == ActivityGroup.OFFICE) office.take(30) else emptyList()
+                val groupOffice = if (group == ActivityGroup.OFFICE) office.take(30).sortedBy { visual086TaskRank(it.state) } else emptyList()
                 if (groupRecords.isNotEmpty() || groupOffice.isNotEmpty()) {
                     item(key = "header-${group.name}") {
                         ActivityGroupHeader(group, groupRecords.size + groupOffice.size)
                     }
                     items(groupRecords, key = { "work-${it.id}" }) { record ->
-                        if (workHistoryRemovable(record.status)) {
-                            if (choosing) Checkbox(record.id in selected, { toggle(record.id) })
-                            else TextButton(onClick = { confirmation = setOf(record.id) }) { Text("Excluir registro") }
+                        // Exclusão individual pelo modo de seleção (menu ⋮ → Selecionar registros).
+                        // 0.8.6 · A caixa de seleção fica ao lado do cartão; só registros encerrados podem ser marcados.
+                        ActivitySelectable(choosing && workHistoryRemovable(record.status), record.id in selected, { toggle(record.id) }) {
+                            if (record.id.startsWith("model:") || record.id.startsWith("lab:")) {
+                                // Downloads de modelo e benchmarks locais usam o cartão com bytes ou casos reais.
+                                LocalWorkCard(record, group.accent, pause = { tasks.stop(record.id, false) },
+                                    cancel = { tasks.stop(record.id, true) }, resume = { resume(record) })
+                            } else ActivityCard(record, group, onPause = { tasks.stop(record.id, false) },
+                                onCancel = { tasks.stop(record.id, true) }, onResume = { resume(record) })
                         }
-                        if (record.id.startsWith("model:") || record.id.startsWith("lab:")) {
-                            // Downloads de modelo e benchmarks locais usam o cartão com bytes ou casos reais.
-                            LocalWorkCard(record, group.accent, pause = { tasks.stop(record.id, false) },
-                                cancel = { tasks.stop(record.id, true) }, resume = { resume(record) })
-                        } else ActivityCard(record, group, onPause = { tasks.stop(record.id, false) },
-                            onCancel = { tasks.stop(record.id, true) }, onResume = { resume(record) })
                     }
                     items(groupOffice, key = { "office-task-${it.id}" }) { task ->
-                        if (task.state in setOf(DelegationState.DONE, DelegationState.CANCELLED)) {
-                            val key = "office-task:${task.id}"
-                            if (choosing) Checkbox(key in selected, { toggle(key) })
-                            else TextButton(onClick = { confirmation = setOf(key) }) { Text("Excluir registro") }
+                        val key = "office-task:${task.id}"
+                        ActivitySelectable(choosing && task.state in setOf(DelegationState.DONE, DelegationState.CANCELLED), key in selected, { toggle(key) }) {
+                            DelegationTaskCard(task) { openOffice(task.id) }
                         }
-                        DelegationTaskCard(task) { openOffice(task.id) }
                     }
                 }
             }
@@ -204,26 +211,36 @@ internal fun ActivityCenter(tasks: BackgroundTasks, allOffice: List<DelegationTa
     }
 }
 
+/** 0.8.6 · Resumo em destaque: a frase principal diz o que importa; as etiquetas trazem cada estado com palavra e contagem real. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ActivityTiles(running: Int, waiting: Int, finished: Int) {
-    val scheme = MaterialTheme.colorScheme
-    Surface(shape = RoundedCornerShape(24.dp), color = scheme.surface, border = BorderStroke(1.dp, scheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
-            ActivityTile("Em andamento", running, ActivityLavender, Modifier.weight(1f))
-            ActivityTile("Aguardam você", waiting, ActivityAmber, Modifier.weight(1f))
-            ActivityTile("Concluídas", finished, ActivityMint, Modifier.weight(1f))
+private fun ActivitySummary(running: Int, waiting: Int, failed: Int, finished: Int) {
+    Visual086Hero(accent = if (waiting > 0 || failed > 0) ActivityPeach else Violet) {
+        Visual086Eyebrow("Agora", if (waiting > 0 || failed > 0) ActivityPeach else Lavender)
+        Text(when {
+            waiting > 0 -> if (waiting == 1) "1 atividade espera você" else "$waiting atividades esperam você"
+            failed > 0 -> if (failed == 1) "1 atividade falhou" else "$failed atividades falharam"
+            running > 0 -> if (running == 1) "1 atividade em andamento" else "$running atividades em andamento"
+            else -> "Nada pendente"
+        }, style = MaterialTheme.typography.headlineSmall)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (waiting > 0) Visual086StatusTag(Visual086Tone.ATTENTION, if (waiting == 1) "1 espera você" else "$waiting esperam você")
+            if (failed > 0) Visual086StatusTag(Visual086Tone.FAILED, if (failed == 1) "1 falhou" else "$failed falharam")
+            if (running > 0) Visual086StatusTag(Visual086Tone.ACTIVE, "$running em andamento")
+            if (finished > 0) Visual086StatusTag(Visual086Tone.DONE, if (finished == 1) "1 concluída" else "$finished concluídas")
         }
+        Text("O que espera você e o que falhou aparece primeiro em cada grupo.", style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
+/** Cartão com caixa de seleção opcional à esquerda (modo "Selecionar registros"). */
 @Composable
-private fun ActivityTile(label: String, value: Int, color: Color, modifier: Modifier) {
-    Column(modifier.padding(horizontal = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text("$value", style = MaterialTheme.typography.headlineSmall.copy(fontFamily = ActivitySerif),
-            color = if (value > 0) color else MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
+private fun ActivitySelectable(selectable: Boolean, checked: Boolean, toggle: () -> Unit, content: @Composable () -> Unit) {
+    if (!selectable) { content(); return }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(checked, { toggle() })
+        Box(Modifier.weight(1f)) { content() }
     }
 }
 
@@ -256,23 +273,29 @@ private fun ActivityCard(
                 ActivityPulse(group.accent, active = running, size = 12.dp)
                 Text(item.title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
-                ActivityStatePill(item.status.label, color)
             }
-            Text(item.detail, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            // 0.8.6 · Estado em linha própria: o título não é mais cortado por etiquetas longas.
+            Visual086StatusTag(visual086Tone(item.status), item.status.label)
+            Text(item.detail, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+            val now by androidx.compose.runtime.produceState(System.currentTimeMillis(), running) {
+                while (running) { kotlinx.coroutines.delay(30_000); value = System.currentTimeMillis() }
+            }
+            stalledNotice(item, now)?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.error)
+            }
             // Progresso real quando há total informado. Sem total, a barra é indeterminada e só aparece em execução.
             when {
                 running && item.total > 0 -> ActivityBar(item.done, item.total, color)
                 running -> LinearProgressIndicator(Modifier.fillMaxWidth(), color = color)
                 item.total > 0 -> ActivityBar(item.done, item.total, color)
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Atualizado às $time", Modifier.weight(1f), style = MaterialTheme.typography.labelSmall,
-                    color = scheme.onSurfaceVariant)
+            Text("Atualizado às $time", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+            Row(verticalAlignment = Alignment.CenterVertically, modifier=Modifier.horizontalScroll(rememberScrollState())) {
                 if (running) {
                     TextButton(onClick = onPause) { Text("Pausar") }
                     TextButton(onClick = onCancel) { Text("Cancelar", color = scheme.error) }
                 } else if (resumable) {
+                    if(!item.id.startsWith("office:")) TextButton(onClick=onCancel){Text("Encerrar registro")}
                     TextButton(onClick = onResume) {
                         Text(if (item.id.startsWith("download:") || item.id.startsWith("office:")) "Abrir origem" else "Retomar")
                     }
@@ -306,8 +329,8 @@ internal fun DelegationTaskCard(task: DelegationTask, showDetails: Boolean = fal
                 ActivityPulse(color, active = running, size = 12.dp)
                 Text(task.request.take(120), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
-                ActivityStatePill(task.state.title, color)
             }
+            Visual086StatusTag(visual086Tone(task.state), task.state.title)
             if (total > 0) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     task.stages.forEachIndexed { index, stage ->

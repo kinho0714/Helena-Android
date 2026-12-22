@@ -79,7 +79,7 @@ class BrowserNavigationTest {
     @Test
     fun internalProfilesRequireCompatibleWebViewAndProvider() {
         assertFalse(newTab(Provider.CHATGPT).usesInternalBrowser(supportsProfiles = false))
-        assertFalse(newTab(Provider.GEMINI).usesInternalBrowser(supportsProfiles = true))
+        assertTrue(newTab(Provider.GEMINI).usesInternalBrowser(supportsProfiles = true))
     }
 
     @Test

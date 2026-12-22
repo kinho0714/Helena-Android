@@ -21,7 +21,12 @@ internal data class PortableBackup(
     val projects: List<PortableProject>,
     val tabs: List<PortableTab>,
     val employees: List<Employee> = emptyList(),
-    val brain: BrainBundle? = null
+    val brain: BrainBundle? = null,
+    // 0.7.6 · Formato 4: resumo, próxima ação e vínculos por projeto (space-links-v1) e configuração de skills.
+    val spaces: Map<String, SpaceLinks> = emptyMap(),
+    val skills: SkillLibraryState? = null,
+    // 0.7.8 · Formato 5: definições de fluxos (lacreme-workflows v1). Execuções e sugestões não entram no backup.
+    val workflows: WorkflowLibraryState? = null
 )
 internal const val MaxProjectDocuments = 30
 internal const val MaxProjectBytes = 512 * 1024
@@ -61,12 +66,20 @@ private val PortableTab.key: Triple<Provider, String, String?>
 internal object BackupArchive {
     fun write(output: OutputStream, backup: PortableBackup) {
         validate(backup.projects, backup.tabs, backup.employees)
-        val header = JSONObject().put("format", "lacreme-portable").put("version", if (backup.brain == null) 2 else 3)
+        val flows = backup.workflows?.takeIf { it.definitions.isNotEmpty() }
+        val modern = backup.spaces.isNotEmpty() || backup.skills != null || flows != null
+        val version = if (flows != null) 5 else if (modern) 4 else if (backup.brain == null) 2 else 3
+        val ids = backup.projects.map { it.id }.toSet()
+        require(flows == null || flows.definitions.all { it.projectId in ids }) { "Fluxos de um projeto ausente no backup." }
+        require(backup.spaces.keys.all { it in ids } && backup.spaces.values.all(::validSpaceLinks)) { "Vínculos de projeto inválidos." }
+        val header = JSONObject().put("format", "lacreme-portable").put("version", version)
             .put("projects", JSONArray(backup.projects.map {
                 JSONObject().put("id", it.id).put("title", it.title)
             })).put("tabs", JSONArray(backup.tabs.map {
                 JSONObject().put("provider", it.provider.name).put("label", it.label).put("origin", it.origin).put("sourceId", it.sourceId)
             })).put("employees", encodeOffice(backup.employees, portable = true))
+        if (modern) header.put("brain", backup.brain != null).put("spaces", backup.spaces.size).put("skills", backup.skills != null)
+        if (flows != null) header.put("workflows", flows.definitions.size)
         val manifest = header.toString().toByteArray()
         require(manifest.size <= MaxManifest) { "A lista de itens do backup é grande demais." }
         ZipOutputStream(output.buffered()).use { zip ->
@@ -80,6 +93,22 @@ internal object BackupArchive {
                 zip.write(bytes)
                 zip.closeEntry()
             }
+            if (backup.spaces.isNotEmpty()) {
+                zip.putNextEntry(ZipEntry("workspace/spaces.json"))
+                zip.write(JSONObject().apply { backup.spaces.toSortedMap().forEach { (id, links) -> put(id, JSONObject(links.encode())) } }
+                    .toString().toByteArray())
+                zip.closeEntry()
+            }
+            backup.skills?.let {
+                zip.putNextEntry(ZipEntry("skills/library.json"))
+                zip.write(it.encode().toString().toByteArray())
+                zip.closeEntry()
+            }
+            flows?.let {
+                zip.putNextEntry(ZipEntry("workflows/definitions.json"))
+                zip.write(it.encode().toString().toByteArray())
+                zip.closeEntry()
+            }
             backup.brain?.let { BrainArchive.writeEntries(zip, "brain/", it) }
         }
     }
@@ -91,7 +120,7 @@ internal object BackupArchive {
                 require(zip.nextEntry?.name == "manifest.json") { "Escolha um ZIP de backup da laCreme." }
                 val header = JSONObject(decodeUtf8(readBounded(zip, MaxManifest)))
                 val version = header.opt("version")
-                require(header.optString("format") == "lacreme-portable" && (version == 1 || version == 2 || version == 3)) {
+                require(header.optString("format") == "lacreme-portable" && (version == 1 || version == 2 || version == 3 || version == 4 || version == 5)) {
                     "Formato de backup incompatível."
                 }
                 val entries = header.getJSONArray("projects")
@@ -121,9 +150,34 @@ internal object BackupArchive {
                 zip.closeEntry()
                 val remaining = projects.associateBy(PortableProject::id).toMutableMap()
                 var brain: BrainBundle? = null
+                var spaces: Map<String, SpaceLinks> = emptyMap()
+                var skills: SkillLibraryState? = null
+                var workflows: WorkflowLibraryState? = null
+                val modern = version == 4 || version == 5
+                val projectIds = projects.map { it.id }.toSet()
                 while (true) {
                     val entry = zip.nextEntry ?: break
-                    if (version == 3 && entry.name == "brain/manifest.json") {
+                    if (modern && entry.name == "workspace/spaces.json" && spaces.isEmpty()) {
+                        val json = JSONObject(decodeUtf8(readBounded(zip, MaxManifest)))
+                        spaces = json.keys().asSequence().associateWith { id ->
+                            require(id in projectIds) { "Vínculos de um projeto ausente no backup." }
+                            SpaceLinks.read(json.getJSONObject(id).toString()).also { require(validSpaceLinks(it)) { "Vínculos de projeto inválidos." } }
+                        }
+                        zip.closeEntry()
+                        continue
+                    }
+                    if (modern && entry.name == "skills/library.json" && skills == null) {
+                        skills = SkillLibraryState.decode(JSONObject(decodeUtf8(readBounded(zip, 2 * 1024 * 1024)))).first
+                        zip.closeEntry()
+                        continue
+                    }
+                    if (version == 5 && entry.name == "workflows/definitions.json" && workflows == null) {
+                        workflows = WorkflowLibraryState.decode(JSONObject(decodeUtf8(readBounded(zip, 2 * 1024 * 1024)))).first
+                        require(workflows!!.definitions.all { it.projectId in projectIds }) { "Fluxos de um projeto ausente no backup." }
+                        zip.closeEntry()
+                        continue
+                    }
+                    if ((version == 3 || modern) && entry.name == "brain/manifest.json") {
                         val area = File(staging, "brain").apply { check(mkdir()) }
                         brain = BrainArchive.readEntries(zip, "brain/", entry.name, area)
                         break
@@ -138,7 +192,13 @@ internal object BackupArchive {
                 }
                 require(remaining.isEmpty()) { "Faltam documentos no backup." }
                 require(version != 3 || brain != null) { "Falta a memória no backup." }
-                return PortableBackup(projects, tabs, employees, brain)
+                if (version == 5) require(header.optInt("workflows") > 0 == (workflows != null)) { "Faltam fluxos no backup." }
+                if (modern) {
+                    require(!header.optBoolean("brain") || brain != null) { "Falta a memória no backup." }
+                    require(header.optInt("spaces") == spaces.size) { "Faltam vínculos de projeto no backup." }
+                    require(header.optBoolean("skills") == (skills != null)) { "Falta a configuração de skills no backup." }
+                }
+                return PortableBackup(projects, tabs, employees, brain, spaces, skills, workflows)
             }
         } catch (error: Exception) {
             staging.listFiles().orEmpty().forEach(File::deleteRecursively)

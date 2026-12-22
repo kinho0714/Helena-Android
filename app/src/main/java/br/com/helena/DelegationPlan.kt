@@ -183,6 +183,17 @@ internal fun draftDelegation(request: String, projectId: String?, now: Long = Sy
         .event("Helena criou o plano local.", at = now)
 }
 
+/** 0.8.2 · Marca da tarefa criada por um pedido orquestrado: o resultado volta pelo pedido, não como mensagem solta. */
+internal const val OrchestratedTaskEvent = "Etapa de pedido orquestrado pela Helena."
+
+/** 0.8.2 · Uma única etapa de texto, sem divisão por palavras (o texto pode citar imagem ou vídeo como assunto). */
+internal fun orchestratedTask(request: String, projectId: String?, now: Long = System.currentTimeMillis()): DelegationTask {
+    val text = request.trim()
+    require(text.length in 1..MaxDelegationRequest && !containsCredential(text)) { "A etapa excede o limite ou contém uma possível credencial." }
+    return DelegationTask(delegationId(), text, projectId, now, listOf(DelegationStage(delegationId(), Deliverable.TEXT, text)))
+        .event("Helena criou a etapa do pedido.", at = now)
+}
+
 internal fun routesFor(stage: DelegationStage, team: List<WorkerCandidate>, now: Long): List<WorkerRoute> {
     val words = normalizedLabel(stage.instruction + " " + stage.kind.title)
     data class Match(val route: WorkerRoute, val overlap: Int, val ready: Boolean, val availability: Int,

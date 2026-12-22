@@ -1,0 +1,20 @@
+# Auditoria e pendências · 0.7.5
+
+Base fornecida em ZIP, sem histórico Git ou AGENTS.md. O roteiro do dossiê v2 confirma Workspace. O relatório de testes anterior descreve a variante dev. A referência de instalação adotada é o APK oficial 46. As gravações da 0.7.4 são evidência de sintomas conforme o relatório fornecido. Não houve reprodução em hardware nesta entrega.
+
+| ID | Evidência no código e mudança | Ainda verificar |
+|---|---|---|
+| 074-01 | BrainAnalysis gravava propostas nativas antes da resposta externa e o cursor avançava só depois. Isso permite ter itens com zero partes concluídas. ImportLedger, BrainStore, MemoryGuide e BrainReviewScreen separam documento, analisador, parte e estado, preservam a procedência dos itens repetidos e registram rejeições. Títulos de projetos explicitamente tipados, nomes anteriores, estados e referências recebem regras locais. | Conferir contagens em dois lotes no A14. O identificador agrupa reanálises do mesmo conteúdo e motor. Itens legados ficam em Outros. Fila de 100 propostas. Revise antes de continuar se encher. Classificação por padrões pode não reconhecer outras redações. |
+| 074-02 | A busca anterior podia preferir objetivo geral pela coincidência de termos. ProjectScope e BrainRelations procuram a versão exata em registros aprovados, exibem trecho e origem ou falta de confirmação. | Perguntas livres e duas revisões conflitantes no aparelho. O chip abre o nó, sem destacar a linha no documento. |
+| 074-03 | Havia retorno textual do modelo sem tratamento uniforme do protocolo. HelenaChat valida a chamada completa, usa o executor local e encerra a rodada com o resultado da ferramenta. Filtra envelopes inválidos e respeita pedido explícito de JSON. | Reproduzir respostas parciais reais com cada motor. Fragmentos que não identificam o protocolo não podem ser reconhecidos com segurança. |
+| 074-04 | HelenaTools e OfficePanel usam textReady. Cadastro, permissão, capacidade, disponibilidade e ociosidade contam para texto. A ferramenta separa desconhecidos e APIs avulsas. | Conferir o estado das abas no mesmo instante. O painel e o chat consultam o estado em momentos diferentes. |
+| 074-05 | HelenaChatScreen separa modo da conversa e executor. O modelo local principal é uma preferência distinta. Consulta externa da memória depende do modo e do consentimento da conversa. Proteções térmicas mantidas. | Medir retorno do segundo plano, temperatura e legibilidade. Sem prova de envio indevido anterior. |
+| 074-06 | HelenaApi preserva o status HTTP. Em texto simples com 503 confirmado, nova tentativa manual após espera. Timeout ambíguo continua protegido. Sessões de análise mantêm cursor e partes pendentes. A conversa pode encerrar o pedido simples e consultar fontes locais. | Simulações não reproduzem a rede do provedor. Conferir pausa, cancelamento, retomada e a consulta dos projetos pausados com fontes reais. 503 externo pode voltar a ocorrer. |
+
+## Decisões e limites
+
+ProjectDesk usa ProjectStore e os identificadores existentes. Arquivos são documentos da biblioteca e anexos de resultados das tarefas. Vínculos manuais abrangem documentos e nós. Conversas, tarefas e resultados continuam no seu projeto de origem. O Workspace não move conversas entre projetos nem funciona como gerenciador geral do Android. A conversa geral permite a busca global de memória. A lista de vínculos mostra a biblioteca para escolha explícita. O recorte do projeto usa relações diretas e vínculos, sem percorrer toda a rede.
+
+Resumo, próxima ação e vínculos usam preferências privadas space-links-v1. A autorização de trechos passa a ser por conversa e começa desligada. O backup portátil anterior continua com seu escopo original e não inclui essas preferências novas. Não desinstale. A aplicação usa os perfis Web existentes, sem copiar cookies e sem garantir que sessões expiradas voltem.
+
+Não há integração com Skills Engine, Terminal, CLI ou MCP nesta entrega. O runtime ARM64 vem pré-compilado da base. Os módulos Genesis distribuídos têm perfil neutro e os hashes antigos continuam reconhecidos. Os dados de usuário instalados não são substituídos por uma importação automática.

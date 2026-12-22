@@ -178,7 +178,7 @@ internal fun BrainAnalysisProgress(state: BrainAnalysisState) {
     val scheme = MaterialTheme.colorScheme
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (state.parts > 0) LinearProgressIndicator(progress = { state.completed.toFloat() / state.parts }, modifier = Modifier.fillMaxWidth())
-        Text("${state.completed}/${state.parts} partes · ${state.analyzedTotal}/${state.parts} processadas na análise semântica · ${state.consideredByModel} respostas válidas nesta rodada",
+        Text("${state.completed}/${state.parts} partes concluídas · Propostas novas: ${state.added} · Pendências: ${state.pending}",
             style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
     }
 }

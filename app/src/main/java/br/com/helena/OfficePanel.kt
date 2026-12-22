@@ -12,6 +12,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -48,8 +50,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+
 import java.text.DateFormat
 import java.util.Date
 
@@ -85,6 +86,7 @@ internal fun OfficePanel(
     employees: List<Employee>,
     sources: List<OfficeSource>,
     status: (Employee) -> OfficeStatus,
+    readyIds: Set<String>,
     usage: (Employee) -> List<String>,
     operationBusy: Boolean,
     message: String?,
@@ -120,7 +122,7 @@ internal fun OfficePanel(
         )
     } else {
         TeamPanel(
-            employees, sourcesByLink, status, operationBusy, message,
+            employees, sourcesByLink, status, readyIds, operationBusy, message,
             close = dismiss,
             hire = { adding = true },
             open = { selectedId = it.id }
@@ -138,20 +140,20 @@ private fun OfficeScreen(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    WorkspaceOverlay(onClose) {
         Surface(Modifier.fillMaxSize(), color = scheme.background) {
-            Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+            Column(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onClose) {
                         Icon(closeIcon, contentDescription = closeLabel)
                     }
-                    Text("Escritório de IA", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = scheme.onSurfaceVariant)
+                    Text("Equipe", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = scheme.onSurfaceVariant)
                 }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 content()
                 bottom?.let { bar ->
                     Surface(color = scheme.surface, tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(horizontal = 18.dp, vertical = 10.dp), content = bar)
+                        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 10.dp), content = bar)
                     }
                 }
             }
@@ -164,6 +166,7 @@ private fun TeamPanel(
     employees: List<Employee>,
     sourcesByLink: Map<OfficeLink, OfficeSource>,
     status: (Employee) -> OfficeStatus,
+    readyIds: Set<String>,
     operationBusy: Boolean,
     message: String?,
     close: () -> Unit,
@@ -171,12 +174,8 @@ private fun TeamPanel(
     open: (Employee) -> Unit
 ) {
     val statuses = employees.associate { it.id to status(it) }
-    val working = statuses.values.count { it.activity == OfficeActivity.WORKING }
-    val waiting = statuses.values.count { it.activity == OfficeActivity.WAITING }
-    val ready = statuses.values.count {
-        it.activity == OfficeActivity.IDLE &&
-            (it.availability == OfficeAvailability.AVAILABLE || it.availability == OfficeAvailability.CONFIGURED)
-    }
+    // 0.7.6 · Mesmo conjunto usado pelo chat (equipe.listar): teamMembers + textReady sobre um único retrato.
+    val ready = employees.count { it.id in readyIds }
     val attention = statuses.values.count {
         it.activity == OfficeActivity.IDLE &&
             (it.availability == OfficeAvailability.UNAVAILABLE || it.availability == OfficeAvailability.UNKNOWN)
@@ -197,8 +196,9 @@ private fun TeamPanel(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
+                // 0.8.6 · Destaque com o estado da equipe em uma frase e a ocupação real das vagas.
                 Appear {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Visual086Hero {
                         Text(
                             buildAnnotatedString {
                                 append("Equipe de ")
@@ -209,52 +209,58 @@ private fun TeamPanel(
                             style = MaterialTheme.typography.headlineMedium.copy(fontFamily = OfficeSerif),
                             letterSpacing = (-.6).sp
                         )
-                        Text(
-                            "${employees.size} de $MaxOfficeStaff vagas ocupadas",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        if (employees.isNotEmpty()) Text(teamSummary(statuses.values, ready), style = MaterialTheme.typography.bodyMedium)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            LinearProgressIndicator(progress = { employees.size.toFloat() / MaxOfficeStaff }, modifier = Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(50)), color = Lavender, trackColor = Line)
+                            Text("${employees.size} de $MaxOfficeStaff vagas ocupadas", style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (attention > 0) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Outlined.ErrorOutline, null, tint = ActivityRose, modifier = Modifier.size(18.dp))
+                            Text(if (attention == 1) "1 pessoa precisa de atenção: verifique a conexão no detalhe."
+                                else "$attention pessoas precisam de atenção: verifique a conexão no detalhe.",
+                                style = MaterialTheme.typography.bodySmall, color = ActivityRose)
+                        }
                     }
                 }
             }
-            if (employees.isNotEmpty()) item {
-                OfficeIndicators(working = working, waiting = waiting, ready = ready, attention = attention)
-            }
             message?.let { item { OfficeNotice(it) } }
             if (employees.isEmpty()) item { OfficeEmptyTeam(onHire = hire) }
-            items(employees, key = Employee::id) { member ->
-                OfficeTeamCard(
-                    member = member,
-                    provider = sourcesByLink[member.link]?.provider,
-                    status = statuses[member.id] ?: OfficeStatus(OfficeAvailability.UNKNOWN),
-                    open = { open(member) }
-                )
+            // Grupos por estado, na ordem de prioridade; dentro de cada grupo a ordem de antes (estado e nome).
+            val ordered = employees.sortedWith(compareBy({ teamRank(statuses[it.id] ?: OfficeStatus(OfficeAvailability.UNKNOWN)) }, { normalizedLabel(it.name) }))
+            ordered.groupBy { visual086TeamGroup(statuses[it.id] ?: OfficeStatus(OfficeAvailability.UNKNOWN)) }.toSortedMap().forEach { (group, members) ->
+                item(key = "team-${group.name}") {
+                    Visual086SectionTitle(group.title, members.size.toString(), group.caption)
+                    LaCremeGroup {
+                        members.forEachIndexed { i, member ->
+                            if (i > 0) HorizontalDivider(Modifier.padding(start = 74.dp, end = 14.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .6f))
+                            OfficeTeamRow(member, sourcesByLink[member.link]?.provider,
+                                statuses[member.id] ?: OfficeStatus(OfficeAvailability.UNKNOWN)) { open(member) }
+                        }
+                    }
+                }
             }
         }
     }
 }
 
+/** Pessoa em uma linha: avatar com estado, nome, função, disponibilidade escrita e permissões. */
 @Composable
-private fun OfficeIndicators(working: Int, waiting: Int, ready: Int, attention: Int) {
+private fun OfficeTeamRow(member: Employee, provider: String?, status: OfficeStatus, open: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    Surface(shape = RoundedCornerShape(24.dp), color = scheme.surface, border = BorderStroke(1.dp, scheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().padding(vertical = 12.dp, horizontal = 6.dp)) {
-            OfficeIndicator("Trabalhando", working, OfficeAccentLavender, Modifier.weight(1f))
-            OfficeIndicator("Aguardando", waiting, OfficeAccentAmber, Modifier.weight(1f))
-            OfficeIndicator("Prontos", ready, OfficeAccentMint, Modifier.weight(1f))
-            OfficeIndicator("Atenção", attention, scheme.error, Modifier.weight(1f))
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(onClick = open, role = androidx.compose.ui.semantics.Role.Button)
+        .heightIn(min = 72.dp).padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        OfficeAvatar(member.name, member.id, status, member.link.kind, 50.dp)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(member.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(member.specialties.take(3).joinToString(", ").ifBlank { listOfNotNull(member.link.kind.title, provider).joinToString(" · ") },
+                style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            OfficeStatusLine(status)
+            Text(permissionSummary(member), style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant, maxLines = 2)
         }
-    }
-}
-
-@Composable
-private fun OfficeIndicator(label: String, value: Int, color: Color, modifier: Modifier) {
-    Column(modifier.padding(horizontal = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text("$value", style = MaterialTheme.typography.headlineSmall.copy(fontFamily = OfficeSerif),
-            color = if (value > 0) color else MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = null, tint = scheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
     }
 }
 
@@ -338,11 +344,9 @@ private fun OfficePulse(color: Color, size: Dp) {
 
 @Composable
 private fun OfficeStatusLine(status: OfficeStatus) {
-    val color = officeStatusColor(status, MaterialTheme.colorScheme)
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Box(Modifier.size(7.dp).clip(CircleShape).background(color))
-        Text(status.title, style = MaterialTheme.typography.labelMedium, color = color, maxLines = 1)
-    }
+    // 0.8.6 · Etiqueta com ícone e palavra (a cor não é o único sinal).
+    val (tone, label) = visual086TeamTag(status)
+    Visual086StatusTag(tone, label)
 }
 
 @Composable
@@ -350,44 +354,6 @@ private fun OfficePill(text: String, tint: Color) {
     Surface(shape = RoundedCornerShape(50), color = tint.copy(alpha = .14f)) {
         Text(text, Modifier.padding(horizontal = 9.dp, vertical = 3.dp), style = MaterialTheme.typography.labelSmall,
             color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-@Composable
-private fun OfficeTeamCard(member: Employee, provider: String?, status: OfficeStatus, open: () -> Unit) {
-    val scheme = MaterialTheme.colorScheme
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) .975f else 1f, label = "escala do cartão do funcionário")
-    Surface(
-        onClick = open, interactionSource = interaction,
-        shape = RoundedCornerShape(26.dp), color = scheme.surface,
-        border = BorderStroke(1.dp, scheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth().graphicsLayer { scaleX = scale; scaleY = scale }
-    ) {
-        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            OfficeAvatar(member.name, member.id, status, member.link.kind, 58.dp)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(member.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(listOfNotNull(member.link.kind.title, provider).joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                OfficeStatusLine(status)
-                status.detail?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                if (member.specialties.isNotEmpty()) {
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        member.specialties.take(3).forEach { OfficePill(it, officeAccent(member.id)) }
-                    }
-                }
-            }
-            Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = null,
-                tint = scheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
-        }
     }
 }
 
@@ -563,9 +529,9 @@ private fun EmployeePanel(
             } }
 
             item { OfficeSection("Disponibilidade e permissões") {
-                OfficeToggle("Aceitar atribuições futuras", enabled) { enabled = it }
-                OfficeToggle(OfficePermission.OFFICE_TEXT.title, allowText) { allowText = it }
-                OfficeToggle(OfficePermission.OFFICE_FILES.title, allowFiles) { allowFiles = it }
+                OfficeToggle("Aceitar atribuições futuras", enabled, "Desligado, não entra em planos novos; o histórico continua.") { enabled = it }
+                OfficeToggle(OfficePermission.OFFICE_TEXT.title, allowText, "Recebe o texto que você aprovar em cada etapa.") { allowText = it }
+                OfficeToggle(OfficePermission.OFFICE_FILES.title, allowFiles, "Só arquivos que você escolher; nunca a pasta inteira.") { allowFiles = it }
             } }
 
             item { OfficeSection("Preferência na fila") {
@@ -590,13 +556,12 @@ private fun EmployeePanel(
                     Text("Nenhuma atividade registrada ainda.", style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant)
                 } else {
-                    employee.history.asReversed().forEachIndexed { index, item ->
+                    val events = employee.history.asReversed()
+                    @Composable fun line(item: OfficeHistory, last: Boolean) {
                         Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(10.dp)) {
                                 Box(Modifier.padding(top = 5.dp).size(8.dp).clip(CircleShape).background(OfficeAccentPeriwinkle))
-                                if (index < employee.history.size - 1) {
-                                    Box(Modifier.fillMaxHeight().width(1.dp).background(scheme.outlineVariant))
-                                }
+                                if (!last) Box(Modifier.fillMaxHeight().width(1.dp).background(scheme.outlineVariant))
                             }
                             Column(Modifier.padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(item.event.title, style = MaterialTheme.typography.bodyMedium)
@@ -604,6 +569,10 @@ private fun EmployeePanel(
                                     color = scheme.onSurfaceVariant)
                             }
                         }
+                    }
+                    events.take(5).forEachIndexed { i, item -> line(item, i == minOf(events.size, 5) - 1) }
+                    if (events.size > 5) V84Details("Ver as ${events.size - 5} atividades anteriores", key = "historico-${employee.id}") {
+                        events.drop(5).forEachIndexed { i, item -> line(item, i + 5 == events.size - 1) }
                     }
                 }
             } }
@@ -628,10 +597,12 @@ private fun EmployeePanel(
 
 @Composable
 private fun OfficeSection(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(title.uppercase(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary,
-            fontWeight = FontWeight.SemiBold)
-        content()
+    // 0.8.4 · Seção = cabeçalho + superfície única (lista agrupada da laCreme), em vez de blocos soltos.
+    Column {
+        V84Section(title)
+        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
+            Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+        }
     }
 }
 
@@ -677,9 +648,18 @@ private fun <T> OfficeSegmented(choices: List<Pair<T, String>>, selected: T, onS
 }
 
 @Composable
-private fun OfficeToggle(label: String, checked: Boolean, change: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+private fun OfficeToggle(label: String, checked: Boolean, detail: String? = null, change: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 10.dp)) {
+            Text(label, style = MaterialTheme.typography.bodyMedium)
+            detail?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
         Switch(checked, change)
     }
+}
+
+@Composable
+internal fun WorkspaceOverlay(back: () -> Unit, content: @Composable () -> Unit) {
+    androidx.activity.compose.BackHandler(onBack = back)
+    Surface(modifier = Modifier.fillMaxSize(), content = content)
 }

@@ -154,7 +154,7 @@ internal class AccountBrowser(
         if (views[tab.id] !== view || visibleTab != tab.id || state(tab.id).blocked != null) return null
         val page = view.url?.let(::downloadAddress) ?: return null
         return page.takeIf {
-            it.host in tab.provider.embeddedHosts && it.host !in setOf("auth.openai.com", "auth0.openai.com") &&
+            it.host in tab.allowedHosts && it.host !in setOf("auth.openai.com", "auth0.openai.com") &&
                 !isChatGptSignInPage(it.host, it.path)
         }
     }
@@ -169,7 +169,9 @@ internal class AccountBrowser(
         downloadRetries.remove(tab.id)
         downloadNotes[tab.id] = DownloadNotice(DownloadPhase.TRANSFERRING, "Baixando arquivo…")
         val app = activity.applicationContext
+        var blockExecuted = false
         val run: suspend (WorkProgress?) -> WorkOutcome = { work ->
+            blockExecuted = true
             var latestUpdate = 0L
             var download: TabDownload? = null
             var handedOff = false
@@ -215,10 +217,21 @@ internal class AccountBrowser(
             }
         }
         if (backgroundId == null || Build.VERSION.SDK_INT < 29) activity.lifecycleScope.launch { run(null) }
-        else if (BackgroundTasks.get(app).start(backgroundId, "Download de aba", WorkKind.TRANSFER) { run(it) } == null) {
-            activeDownloads.remove(tab.id)
-            downloadFinished(tab.id, DownloadNotice(DownloadPhase.FAILED, "Abra a aba para tentar de novo.", retry = retry), "Download pausado")
-            return false
+        else {
+            val job = BackgroundTasks.get(app).start(backgroundId, "Download de aba", WorkKind.TRANSFER) { run(it) }
+            if (job == null) {
+                activeDownloads.remove(tab.id)
+                downloadFinished(tab.id, DownloadNotice(DownloadPhase.FAILED, "Abra a aba para tentar de novo.", retry = retry), "Download pausado")
+                return false
+            }
+            // AUD-WEB-02: timeout/cancelamento antes de ready nao executa o bloco; libera o guard p/ retry.
+            job.invokeOnCompletion {
+                if (!blockExecuted && tab.id in activeDownloads) {
+                    activeDownloads.remove(tab.id)
+                    downloadFinished(tab.id, DownloadNotice(DownloadPhase.FAILED,
+                        "O download não começou. Toque novamente para tentar.", retry = retry), "Download pausado")
+                }
+            }
         }
         return true
     }
@@ -235,6 +248,12 @@ internal class AccountBrowser(
         if (tab.id in activeDownloads) return
         val page = downloadPage(tab, view) ?: return
         if (address.startsWith("blob:") || address.startsWith("data:")) {
+            if (!tab.nativeCapabilities || page.host !in tab.bridgeHosts) {
+                downloadFinished(tab.id, DownloadNotice(DownloadPhase.FAILED,
+                    "Este download temporário não é suportado nesta aba. Se o site oferecer um link direto HTTPS, toque nele."),
+                    "Download temporário indisponível nesta aba")
+                return
+            }
             prepareDownload(tab.id)
             view.evaluateJavascript(TabDownloadScript.prepare(address, name ?: attachmentFilename(disposition))) { accepted ->
                 if (accepted != "true" && downloadNotes[tab.id]?.phase == DownloadPhase.PREPARING) {
@@ -264,19 +283,24 @@ internal class AccountBrowser(
         }
     }
 
-    private fun configureBlobDownloads(tab: AccountTab, view: WebView) {
+    private fun configureBlobDownloads(tab: AccountTab, view: WebView, gesture: DownloadGesture085) {
+        // Ponte nativa de download somente nos provedores históricos.
+        if (!tab.nativeCapabilities) return
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
-        val origins = tab.provider.embeddedHosts.map { "https://$it" }.toSet()
+        val origins = tab.bridgeHosts.map { "https://$it" }.toSet()
         WebViewCompat.addWebMessageListener(view, TabDownloadScript.Bridge, origins) { webView, message, source, isMainFrame, _ ->
             val page = downloadPage(tab, webView)
-            if (!isMainFrame || page == null || downloadOrigin(page) != source.toString()) return@addWebMessageListener
+            if (!isMainFrame || page == null || page.host !in tab.bridgeHosts ||
+                downloadOrigin(page) != source.toString()) return@addWebMessageListener
             val params = runCatching { JSONObject(message.data.orEmpty()) }.getOrNull() ?: return@addWebMessageListener
+            if (!gesture.valid(android.os.SystemClock.elapsedRealtime(), webView.url)) return@addWebMessageListener
             if (params.optString("event") == "prepare") {
                 prepareDownload(tab.id)
                 return@addWebMessageListener
             }
             val id = params.optString("id").takeIf { runCatching { java.util.UUID.fromString(it).toString() == it }.getOrDefault(false) }
                 ?: return@addWebMessageListener
+            if (!gesture.consume(android.os.SystemClock.elapsedRealtime(), webView.url)) return@addWebMessageListener
             if (!startDownload(tab) { progress ->
                     webTransfers.add(tab.id)
                     try {
@@ -412,7 +436,6 @@ internal class AccountBrowser(
 
     private fun WebView.backOffset(tab: AccountTab): Int? {
         if (!canGoBack()) return null
-        if (tab.provider != Provider.CHATGPT) return -1
         val entries = copyBackForwardList()
         return previousPageOffset(entries.currentIndex) { index ->
             val entry = entries.getItemAtIndex(index) ?: return@previousPageOffset false
@@ -437,10 +460,17 @@ internal class AccountBrowser(
             return
         }
         pages[tab.id] = state(tab.id).copy(notice = null)
-        if (view.url == null || state(tab.id).host == null) view.loadUrl(tab.home) else view.reload()
+        if (view.url == null || state(tab.id).host == null) {
+            if (route(tab, tab.home) == BrowserRoute.INTERNAL) view.loadUrl(tab.home)
+            else pages[tab.id] = state(tab.id).copy(
+                loading = false,
+                blocked = BlockedNavigation(BrowserRoute.UNSUPPORTED, tab.host.ifBlank { null })
+            )
+        } else view.reload()
     }
 
-    fun startInternalLogin(tab: AccountTab) = navigate(tab, tab.provider.internalLoginPage)
+    fun startInternalLogin(tab: AccountTab) =
+        navigate(tab, if (tab.provider == Provider.CUSTOM) tab.home else tab.provider.internalLoginPage)
 
     fun returnToService(tab: AccountTab) = navigate(tab, workspace.conversationPage(tab) ?: tab.home)
 
@@ -476,7 +506,7 @@ internal class AccountBrowser(
         val address = view.url?.let(::httpsUri) ?: return "wait"
         val current = state(tab.id)
         if (current.signInRecovery != null || isChatGptSignInPage(address.host, address.path)) return "sign-in"
-        if (current.loading || current.blocked != null || address.host !in tab.provider.embeddedHosts) return "wait"
+        if (current.loading || current.blocked != null || address.host !in tab.bridgeHosts) return "wait"
         return suspendCancellableCoroutine { continuation ->
             view.evaluateJavascript(script) { value ->
                 if (continuation.isActive) {
@@ -488,11 +518,12 @@ internal class AccountBrowser(
     }
 
     suspend fun inspectQuota(tab: AccountTab): QuotaReading? {
+        if (!tab.nativeCapabilities) return null
         if (tab.id != visibleTab || !tab.usesInternalBrowser(supportsProfiles)) return null
         val view = views[tab.id] ?: return null
         val page = state(tab.id)
         val origin = view.url?.let(::httpsUri) ?: return null
-        if (origin.host !in tab.provider.embeddedHosts || page.loading || page.blocked != null ||
+        if (origin.host !in tab.bridgeHosts || page.loading || page.blocked != null ||
             page.signInRecovery != null || isChatGptSignInPage(origin.host, origin.path)) return null
         val notices = withTimeoutOrNull(4_000L) {
             suspendCancellableCoroutine<List<String>> { continuation ->
@@ -515,6 +546,13 @@ internal class AccountBrowser(
     }
 
     private fun navigate(tab: AccountTab, address: String, signInNotice: String? = null) {
+        if (route(tab, address) != BrowserRoute.INTERNAL) {
+            pages[tab.id] = state(tab.id).copy(
+                loading = false,
+                blocked = BlockedNavigation(route(tab, address), httpsUri(address)?.host)
+            )
+            return
+        }
         val view = views[tab.id]
         val target = httpsUri(address)
         if (target != null && isWebSignInPage(target.host, target.path)) {
@@ -546,7 +584,7 @@ internal class AccountBrowser(
 
     private fun route(tab: AccountTab, url: String): BrowserRoute {
         val parsed = httpsUri(url) ?: return BrowserRoute.UNSUPPORTED
-        return browserRoute(tab.provider, parsed.scheme, parsed.host, parsed.port)
+        return browserRoute(tab, parsed.scheme, parsed.host, parsed.port, parsed.userInfo != null)
     }
 
     fun openInBrowser(address: String) {
@@ -555,7 +593,7 @@ internal class AccountBrowser(
 
     fun openProviderInBrowser(tab: AccountTab) {
         // Begin the provider's own login in the browser. Never forward an in-flight OAuth URL.
-        launcher.open(tab.provider.internalLoginPage)
+        launcher.open(if (tab.provider == Provider.CUSTOM) tab.home else tab.provider.internalLoginPage)
     }
 
     fun openGmailAlongside() {
@@ -614,7 +652,8 @@ internal class AccountBrowser(
             if (id == loginTab || id == workspace.pendingWebSignIn ||
                 state(id).signInRecovery != null || state(id).blocked != null) continue
             val view = views[id]
-            val snapshot = if (view != null) capture(view) else cachedHistory[id]
+            val tab = workspace.tabs().firstOrNull { it.id == id }
+            val snapshot = if (view != null && tab != null) capture(tab, view) else cachedHistory[id]
             if (snapshot == null) continue
             state.putBundle(id, snapshot)
             if (state.parcelSize() > MaxSavedHistoryBytes) state.remove(id)
@@ -622,13 +661,16 @@ internal class AccountBrowser(
         return state
     }
 
-    private fun capture(view: WebView): Bundle? = runCatching {
+    private fun capture(tab: AccountTab, view: WebView): Bundle? = runCatching {
         val address = view.url?.let(::httpsUri) ?: return null
         if (!canSnapshotWebPage(address.host, address.path)) return null
         val history = view.copyBackForwardList()
         for (index in 0 until history.size) {
             val page = history.getItemAtIndex(index) ?: continue
-            val containsSignIn = listOfNotNull(page.url, page.originalUrl).any { url ->
+            val urls = listOfNotNull(page.url, page.originalUrl)
+            // Histórico restaurável só pode conter a origem desta aba.
+            if (urls.any { route(tab, it) != BrowserRoute.INTERNAL }) return null
+            val containsSignIn = urls.any { url ->
                 httpsUri(url)?.let { isWebSignInPage(it.host, it.path) } == true
             }
             if (containsSignIn) return null
@@ -698,7 +740,7 @@ internal class AccountBrowser(
         val view = views.remove(id) ?: return
         if (visibleTab == id) visibleTab = null
         if (keepHistory && id != workspace.pendingWebSignIn && state(id).signInRecovery == null && state(id).blocked == null) {
-            capture(view)?.let { cacheSnapshot(id, it) }
+            workspace.tabs().firstOrNull { it.id == id }?.let { tab -> capture(tab, view)?.let { cacheSnapshot(id, it) } }
         }
         (view.parent as? ViewGroup)?.removeView(view)
         view.destroy()
@@ -708,17 +750,34 @@ internal class AccountBrowser(
 
     fun checkedSession(tabId: String): TabSession? = checkedSessions[tabId]
 
+    suspend fun probeOpenTab(tab: AccountTab) {
+        if (!tab.nativeCapabilities) return
+        val view = views[tab.id] ?: return
+        val url = view.url ?: return
+        if (state(tab.id).signInRecovery != null || state(tab.id).loading || route(tab, url) != BrowserRoute.INTERNAL) return
+        val result = withTimeoutOrNull(2800) {
+            waitForSession(view, tab) { views[tab.id] !== view || view.url != url }
+        } ?: TabSession.UNKNOWN
+        if (views[tab.id] === view && view.url == url && !state(tab.id).loading && checkedSessions[tab.id] == null)
+            checkedSessions[tab.id] = result
+    }
+
     suspend fun checkSessions(tabs: List<AccountTab>): String {
         val states = mutableMapOf<String, TabSession>()
         val internal = tabs.filter { tab ->
             when {
                 !tab.usesInternalBrowser(supportsProfiles) -> {
-                    states[tab.id] = if (tab.provider.embeddedHosts.isEmpty()) TabSession.EXTERNAL
+                    states[tab.id] = if (tab.allowedHosts.isEmpty()) TabSession.EXTERNAL
                     else TabSession.WEBVIEW_REQUIRED
                     false
                 }
                 state(tab.id).signInRecovery != null -> {
                     states[tab.id] = TabSession.EXTERNAL_SIGN_IN
+                    false
+                }
+                !tab.nativeCapabilities -> {
+                    // Sem script de sessão em provedores novos/personalizados.
+                    states[tab.id] = TabSession.UNKNOWN
                     false
                 }
                 else -> true
@@ -876,7 +935,19 @@ internal class AccountBrowser(
                 return true
             }
         }
-        configureBlobDownloads(tab, view)
+        val gesture = DownloadGesture085()
+        view.setOnTouchListener { _, event ->
+            if (event.actionMasked == android.view.MotionEvent.ACTION_UP)
+                gesture.mark(android.os.SystemClock.elapsedRealtime(), view.url)
+            false
+        }
+        view.setOnKeyListener { _, key, event ->
+            if (event.action == android.view.KeyEvent.ACTION_UP &&
+                (key == android.view.KeyEvent.KEYCODE_ENTER || key == android.view.KeyEvent.KEYCODE_DPAD_CENTER))
+                gesture.mark(android.os.SystemClock.elapsedRealtime(), view.url)
+            false
+        }
+        configureBlobDownloads(tab, view, gesture)
         view.setDownloadListener { address, _, disposition, _, _ ->
             downloadFromView(tab, view, address, disposition)
         }
@@ -891,6 +962,7 @@ internal class AccountBrowser(
             }
             android.app.AlertDialog.Builder(activity)
                 .setItems(arrayOf("Salvar imagem")) { _, _ ->
+                    gesture.mark(android.os.SystemClock.elapsedRealtime(), view.url)
                     downloadFromView(tab, view, address, mediaOnly = true)
                 }
                 .show()
@@ -921,7 +993,11 @@ internal class AccountBrowser(
         val snapshot = cachedHistory.remove(tab.id)
         val restored = snapshot?.let { runCatching { view.restoreState(it) }.getOrNull() }
         val currentUrl = restored?.currentItem?.url
-        if (currentUrl == null || route(tab, currentUrl) != BrowserRoute.INTERNAL) {
+        val restoredOutsideTab = restored != null && (0 until restored.size).any { index ->
+            val entry = restored.getItemAtIndex(index)
+            listOfNotNull(entry?.url, entry?.originalUrl).any { route(tab, it) != BrowserRoute.INTERNAL }
+        }
+        if (currentUrl == null || restoredOutsideTab || route(tab, currentUrl) != BrowserRoute.INTERNAL) {
             if (currentUrl != null) {
                 view.stopLoading()
                 view.clearHistory()
@@ -1055,7 +1131,8 @@ internal class AccountBrowser(
             val current = state(tab.id)
             if (current.signInRecovery == null && current.blocked == null && allowed(url) && view.url == url) {
                 pages[tab.id] = current.copy(loading = false, canGoBack = view.backOffset(tab) != null)
-                view.evaluateJavascript(TabDownloadScript.install, null)
+                if (tab.nativeCapabilities && url?.let(::httpsUri)?.host in tab.bridgeHosts)
+                    view.evaluateJavascript(TabDownloadScript.install, null)
             }
         }
 

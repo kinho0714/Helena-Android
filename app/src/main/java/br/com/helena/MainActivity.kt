@@ -19,6 +19,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -99,7 +100,13 @@ class MainActivity : ComponentActivity() {
             val tabs = workspaceStore.tabs().mapNotNull { it.toPortableTab(includeId = true) }
             val ids = tabs.mapNotNull(PortableTab::sourceId).toSet()
             val assigned = workspaceStore.employees().filter { it.link.kind != OfficeKind.WEB || it.link.target in ids }
-            val snapshot = PortableBackup(projectStore.portableProjects(), tabs, assigned, brainStore.bundle())
+            val projects = projectStore.portableProjects()
+            val skills = chat.skills.snapshot().takeIf { it.custom.isNotEmpty() || it.activations.isNotEmpty() }
+            val projectIds = projects.map { it.id }.toSet()
+            val workflows = chat.workflows.snapshot().let { all -> WorkflowLibraryState(all.definitions.filter { it.projectId in projectIds }) }
+                .takeIf { it.definitions.isNotEmpty() }
+            val snapshot = PortableBackup(projects, tabs, assigned, brainStore.bundle(),
+                brainStore.spaceLinks(projects.map { it.id }), skills, workflows)
             // Build the ZIP privately first so a damaged source never overwrites the selected document.
             val staged = File.createTempFile("backup-export-", ".zip", cacheDir)
             try {
@@ -180,6 +187,25 @@ class MainActivity : ComponentActivity() {
                 withContext(Dispatchers.Main) { chat.refreshProjects(); employees = workspaceStore.employees() }
                 throw IllegalStateException("Projetos, abas e equipe foram processados. A memória não foi mesclada: ${failure.message}", failure)
             }
+            val bindings = projectStore.projectBindings(snapshot.projects)
+            val spaces = try { brainStore.restoreSpaces(snapshot.spaces, bindings) } catch (failure: Exception) {
+                withContext(Dispatchers.Main) { chat.refreshProjects(); employees = workspaceStore.employees() }
+                throw IllegalStateException("Projetos, abas, equipe e memória foram processados. Resumos e vínculos não foram restaurados: ${failure.message}", failure)
+            }
+            val skills = snapshot.skills?.let { incoming ->
+                try { chat.skills.restore(incoming, bindings) } catch (failure: Exception) {
+                    withContext(Dispatchers.Main) { chat.refreshProjects(); employees = workspaceStore.employees() }
+                    throw IllegalStateException("Projetos, memória e vínculos foram processados. As skills não foram restauradas: ${failure.message}", failure)
+                }
+            }
+            // 0.7.8 · Fluxos: vínculos conferidos, gatilhos desligados e nenhuma execução retomada sozinha.
+            val flows = snapshot.workflows?.let { incoming ->
+                try { withContext(Dispatchers.Main) { chat.workflows.restore(incoming, bindings) } } catch (cancel: CancellationException) { throw cancel }
+                catch (failure: Exception) {
+                    withContext(Dispatchers.Main) { chat.refreshProjects(); employees = workspaceStore.employees() }
+                    throw IllegalStateException("Projetos, memória, vínculos e skills foram processados. Os fluxos não foram restaurados: ${failure.message}", failure)
+                }
+            }
             withContext(Dispatchers.Main) {
                 chat.refreshProjects()
                 employees = workspaceStore.employees()
@@ -187,6 +213,11 @@ class MainActivity : ComponentActivity() {
                 backupMessage = "$projects projeto(s), ${restored.tabsAdded} aba(s) e ${restored.employeesAdded} funcionário(s) adicionados." +
                     if (skipped == 0) "" else " $skipped funcionário(s) já existiam ou estavam sem vínculo seguro."
                 if (memory != null) backupMessage = backupMessage.orEmpty() + " Memória mesclada."
+                if (snapshot.spaces.isNotEmpty()) backupMessage = backupMessage.orEmpty() +
+                    " Resumos e vínculos: ${spaces.spaces} restaurado(s), ${spaces.keptLocal} mantido(s) no aparelho" +
+                    (if (spaces.droppedLinks > 0) ", ${spaces.droppedLinks} vínculo(s) sem registro ignorado(s)." else ".")
+                skills?.let { backupMessage = backupMessage.orEmpty() + " " + it.summary() }
+                flows?.let { backupMessage = backupMessage.orEmpty() + " " + it.summary() }
                 if (backupStaging == stage) clearBackupPreview()
             }
         }
@@ -343,10 +374,16 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         browser.setBackground(false)
+        // 0.8.0 · Volta ao app: reconcilia retornos e horários uma vez (sem rede, sem envio, sem abrir abas).
+        if (::chat.isInitialized) chat.workflows.resume()
+        // 0.8.3 · App visível: o Termux só é acionado assim; tarefas do Codex são revalidadas (sessão, canal, destino).
+        if (::chat.isInitialized) chat.codex.foreground()
     }
 
     override fun onStop() {
         chat.saveDraft()
+        chat.workflows.background()
+        chat.codex.background()
         browser.setBackground(true)
         browser.flushCookies()
         super.onStop()
@@ -410,6 +447,14 @@ private fun HelenaWorkspace(
     var memoryReview by rememberSaveable { mutableStateOf(false) }
     var labOpen by rememberSaveable { mutableStateOf(false) }
     var activitiesOpen by rememberSaveable { mutableStateOf(false) }
+    var hubOpen by rememberSaveable { mutableStateOf(false) }
+    var settingsOpen by rememberSaveable { mutableStateOf(false) }
+    var drawerOpen by rememberSaveable { mutableStateOf(false) }
+    val drawerGesture = remember { DrawerGesture() }
+    var manageThreads by rememberSaveable { mutableStateOf(false) }
+    var intelligenceOpen by rememberSaveable { mutableStateOf(false) }
+    var intelligenceLocal by rememberSaveable { mutableStateOf(false) }
+    var genesisOpen by rememberSaveable { mutableStateOf(false) }
     var lastActivityRequest by rememberSaveable { mutableIntStateOf(0) }
     var brainWeb by remember { mutableStateOf<BrainWebRequest?>(null) }
     var memoryResume by remember { mutableStateOf<Pair<BrainDocument, MemoryEngine>?>(null) }
@@ -421,6 +466,7 @@ private fun HelenaWorkspace(
         }
     }
     var memoryCommand by remember { mutableStateOf<Job?>(null) }
+    var memoryFocus by remember { mutableStateOf<String?>(null) }
     var officeOpen by rememberSaveable { mutableStateOf(false) }
     var officeSettings by remember { mutableStateOf<OfficeLink?>(null) }
     var requestedTab by remember { mutableStateOf<String?>(null) }
@@ -442,6 +488,47 @@ private fun HelenaWorkspace(
     val taskCandidates: () -> List<WorkerCandidate> = {
         delegationCandidates(workspace.employees(), workspace.tabs(), browser, chat, media, queue.tasks)
     }
+    // Ferramentas pedidas pelo modelo (Gemini/OpenRouter) usam o mesmo retrato e os mesmos efeitos com aprovação.
+    DisposableEffect(chat, queue, brain) {
+        chat.toolWorld = { buildToolWorld(workspace, browser, chat, media, queue, brain) }
+        chat.toolEffects = { result -> applyToolEffect(result, chat, queue, brain, taskCandidates) }
+        chat.skills.candidates = taskCandidates
+        onDispose { chat.toolWorld = null; chat.toolEffects = null; chat.skills.candidates = null }
+    }
+    // 0.7.6 · SKILL.md: leitura local com limite e prévia obrigatória; exportação no formato canônico.
+    val skillImport = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            try {
+                chat.skills.pendingImport = withContext(Dispatchers.IO) {
+                    val resolver = appContext.contentResolver
+                    val name = resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                        if (it.moveToFirst()) it.getString(0) else null
+                    } ?: "SKILL.md"
+                    val bytes = checkNotNull(resolver.openInputStream(uri)) { "O Android não abriu o arquivo." }.use { readBrainBytes(it, MaxSkillBytes) }
+                    val text = try {
+                        Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+                    } catch (_: java.nio.charset.CharacterCodingException) { throw IllegalArgumentException("O arquivo não é texto UTF-8.") }
+                    name to text
+                }
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (error: Exception) { chat.skills.message = error.message ?: "Não foi possível ler o arquivo." }
+        }
+    }
+    var skillExporting by remember { mutableStateOf<SkillDefinition?>(null) }
+    val skillExport = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { uri ->
+        val skill = skillExporting
+        skillExporting = null
+        if (uri != null && skill != null) scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    checkNotNull(appContext.contentResolver.openOutputStream(uri, "wt")) { "O Android não abriu o destino." }
+                        .use { it.write(renderSkillMarkdown(skill).toByteArray()) }
+                }
+                chat.skills.message = "Skill ${skill.title} exportada."
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (error: Exception) { chat.skills.message = error.message ?: "Não foi possível exportar." }
+        }
+    }
     val webWorkers = employees.mapNotNull { member ->
         val tab = workspace.tabs().find { it.id == member.link.target } ?: return@mapNotNull null
         if (member.link.kind != OfficeKind.WEB || !member.enabled || OfficePermission.OFFICE_TEXT !in member.permissions ||
@@ -450,7 +537,9 @@ private fun HelenaWorkspace(
         else MemoryWebWorker(member.id, tab.id, member.name)
     }
     val selectSection: (WorkspaceSection) -> Unit = { next ->
-        if (section != next && memoryCommand == null) {
+        if (section != next && memoryCommand == null && !brain.changing086.value) {
+            if (section == WorkspaceSection.MEMORY) chat.afterMemoryR4()
+            if (section == WorkspaceSection.HELENA) chat.codex.clearDestination()
             section = next
             expandedBrowser = false
             if (next != WorkspaceSection.TABS) requestedTab = null
@@ -470,10 +559,80 @@ private fun HelenaWorkspace(
         requestedTab = null
         selectSection(WorkspaceSection.HELENA)
     }
+    // 0.8.0 · Personal OS: Hoje, retomada pelo ID e destino ausente explicado.
+    val personalOs = chat.personalOs
+    LaunchedEffect(personalOs) { personalOs.start() }
+    var osNotice by remember { mutableStateOf<String?>(null) }
+    var osMissing by remember { mutableStateOf<OsRef?>(null) }
+    val showToday = { hubOpen = false; settingsOpen = false; activitiesOpen = false; selectSection(WorkspaceSection.TODAY) }
+    // Resposta local às perguntas de continuidade: registros e fontes clicáveis; ambiguidade vira escolha de espaço.
+    val answerContinuity: (String, OsAsk) -> Unit = { prompt, ask ->
+        if (memoryCommand == null && !chat.busy && chat.progress == null && !chat.connectionBusy && !chat.importing && !chat.routing)
+            memoryCommand = scope.launch {
+                try {
+                    val answer = personalOs.answer(ask)
+                    chat.recordMemoryAction(prompt, answer.text,
+                        answer.sources.map { it.asChatSource() } + answer.choices.map { it.asChatSource(ask.question) }, "Personal OS · registros locais")
+                } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch (failure: Exception) { chat.recordMemoryAction(prompt, failure.message ?: "Não consegui ler os registros locais.") }
+                finally { memoryCommand = null }
+            }
+    }
+    val openOs: (OsRef) -> Unit = open@{ ref ->
+        if (!personalOs.exists(ref)) { osMissing = ref; return@open }
+        personalOs.remember(ref)
+        osNotice = null
+        // Troca explícita de espaço: o motivo aparece se a Helena estiver ocupada; nada muda nesse caso.
+        fun enter(thread: String? = null): Boolean {
+            val issue = chat.switchSpace(ref.projectId, thread)
+            if (issue != null) osNotice = issue
+            return chat.project?.id == ref.projectId
+        }
+        hubOpen = false; settingsOpen = false; activitiesOpen = false
+        when (ref.kind) {
+            OsRefKind.PROJECT -> if (enter()) {
+                showChat()
+                // Escolha feita numa resposta ambígua: a mesma pergunta, agora só com os registros do espaço escolhido.
+                OsQuestion.entries.firstOrNull { it.name == ref.extra }?.let { q ->
+                    val title = chat.project?.title.orEmpty()
+                    answerContinuity(when (q) { OsQuestion.WHERE -> "Onde parei em $title?"; OsQuestion.NEEDS -> "O que precisa de mim em $title?"
+                        OsQuestion.NEXT -> "Qual é o próximo passo em $title?" }, OsAsk(q, null))
+                }
+            }
+            OsRefKind.THREAD -> if (enter(ref.id)) showChat()
+            OsRefKind.TASK -> openTasks(false, "", ref.id)
+            OsRefKind.FLOW -> if (enter()) { chat.workflows.open(WorkflowScreen.Run(ref.id)); selectSection(WorkspaceSection.PROJECTS) }
+            OsRefKind.SKILL -> if (enter()) { chat.skills.focus = ref.id; selectSection(WorkspaceSection.PROJECTS) }
+            OsRefKind.PROPOSAL -> if (enter()) { chat.integrations.visible = true; selectSection(WorkspaceSection.PROJECTS) }
+            OsRefKind.SUGGESTION -> if (enter()) {
+                val suggestion = chat.workflows.suggestions.firstOrNull { it.id == ref.id }
+                if (suggestion != null) {
+                    chat.workflows.open(WorkflowScreen.Preview(suggestion.definitionId, WorkflowOrigin.SUGGESTION, suggestion.event))
+                    selectSection(WorkspaceSection.PROJECTS)
+                }
+            }
+        }
+    }
+    val currentDestination = when {
+        hubOpen || settingsOpen || section == WorkspaceSection.PROJECTS || section == WorkspaceSection.MEMORY -> LaCremeDestination.MORE
+        section == WorkspaceSection.TABS -> LaCremeDestination.TABS
+        section == WorkspaceSection.TODAY -> LaCremeDestination.TODAY
+        else -> LaCremeDestination.HELENA
+    }
+    val navigateTo: (LaCremeDestination) -> Unit = { destination ->
+        activitiesOpen = false
+        settingsOpen = false
+        when (destination) {
+            LaCremeDestination.HELENA -> { hubOpen = false; showChat() }
+            LaCremeDestination.TODAY -> { hubOpen = false; selectSection(WorkspaceSection.TODAY) }
+            LaCremeDestination.TABS -> { hubOpen = false; selectSection(WorkspaceSection.TABS) }
+            LaCremeDestination.MORE -> { hubOpen = true }
+        }
+    }
 
     suspend fun planMediaRequest(prompt: String): PlannedMedia {
         val available = media.tabs()
-        singleImagePlan(prompt, available)?.let { return PlannedMedia(it) }
+        singleImagePlan(prompt, available, employees)?.let { return PlannedMedia(it) }
         val wan = requestsWan(prompt)
         if (available.size < if (wan) 1 else 2) {
             throw ApiFailure(if (wan) "Abra uma aba interna do ChatGPT para gerar a imagem."
@@ -482,10 +641,13 @@ private fun HelenaWorkspace(
         return chat.planImageVideo(prompt, available, wan)
     }
 
-    BackHandler(enabled = section == WorkspaceSection.PROJECTS || section == WorkspaceSection.MEMORY) {
+    BackHandler(enabled = section == WorkspaceSection.TODAY && !hubOpen && !settingsOpen && !activitiesOpen && !labOpen) { showChat() }
+    BackHandler(enabled = (section == WorkspaceSection.PROJECTS || section == WorkspaceSection.MEMORY) && !hubOpen && !settingsOpen) {
         selectSection(if (workspace.showAssistant) WorkspaceSection.HELENA else WorkspaceSection.TABS)
+        hubOpen = true
     }
-    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime))) {
+    Column(Modifier.fillMaxSize()) {
         if (media.working && section == WorkspaceSection.TABS) {
             Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(media.status.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
@@ -493,26 +655,53 @@ private fun HelenaWorkspace(
             }
             LinearProgressIndicator(Modifier.fillMaxWidth())
         }
-        if (!expandedBrowser && !activitiesOpen && !labOpen) {
-            val count = chat.activities.records.count { it.status == WorkStatus.RUNNING }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.End) {
-                LaCremeShortcut(if (count == 0) "Atividades" else "Atividades · $count",
-                    accent = if (count > 0) ActivityLavender else Outline, onClick = {
-                    activitiesOpen = true
-                    if (android.os.Build.VERSION.SDK_INT >= 33 &&
-                        androidx.core.content.ContextCompat.checkSelfPermission(appContext, android.Manifest.permission.POST_NOTIFICATIONS) !=
-                        android.content.pm.PackageManager.PERMISSION_GRANTED) askNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                })
-            }
+        val runningCount = chat.activities.records.count { it.status == WorkStatus.RUNNING }
+        val openActivities = {
+            hubOpen = false
+            settingsOpen = false
+            activitiesOpen = true
+            if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                androidx.core.content.ContextCompat.checkSelfPermission(appContext, android.Manifest.permission.POST_NOTIFICATIONS) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED) askNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
+        val idleForSettings = !chat.busy && !chat.connectionBusy && !chat.importing
+        val targets = LaCremeTargets(
+            office = { hubOpen = false; settingsOpen = false; officeOpen = true },
+            tasks = { hubOpen = false; settingsOpen = false; openTasks(false, "", null) },
+            activities = openActivities,
+            projects = { hubOpen = false; settingsOpen = false; selectSection(WorkspaceSection.PROJECTS) },
+            memory = { hubOpen = false; settingsOpen = false; selectSection(WorkspaceSection.MEMORY) },
+            review = { hubOpen = false; settingsOpen = false; openMemoryReview() },
+            intelligence = { intelligenceLocal = false; intelligenceOpen = true },
+            localModels = { intelligenceLocal = true; intelligenceOpen = true },
+            genesis = { genesisOpen = true },
+            lab = { hubOpen = false; settingsOpen = false; browser.trimViewsUnderPressure(); labOpen = true },
+            backup = { hubOpen = false; settingsOpen = false; openBackup() },
+            tabs = { hubOpen = false; settingsOpen = false; selectSection(WorkspaceSection.TABS) }
+        )
+        val counts = LaCremeCounts(
+            employees = employees.count { it.enabled },
+            openTasks = queue.tasks.count { it.state !in setOf(DelegationState.DONE, DelegationState.CANCELLED) },
+            waitingTasks = queue.tasks.count { it.state == DelegationState.MANUAL },
+            runningActivities = runningCount,
+            projects = chat.projects.size,
+            tabs = workspace.tabs().size,
+            apis = chat.connected.size,
+            localModel = chat.localModels.selected.title.takeIf { chat.localModels.enabled },
+            localModelsAvailable = BuildConfig.LOCAL_MODELS,
+            idle = idleForSettings
+        )
         Box(Modifier.weight(1f).fillMaxWidth()) {
+            fun reportLabIssue(problem:String?) {
+                if(problem!=null) android.widget.Toast.makeText(appContext,problem,android.widget.Toast.LENGTH_LONG).show()
+            }
             if (activitiesOpen) ActivityCenter(chat.activities, queue.tasks, { activitiesOpen = false }, { row ->
                 val id = row.id.substringAfter(':')
                 when {
                     row.id.startsWith("model:") -> LocalModel.catalog.find { it.name == id }?.let(chat.localModels::download)
-                    row.id.startsWith("lab:sequence:") -> startLabSequence(appContext, chat.localModels, row.id)
+                    row.id.startsWith("lab:sequence:") -> reportLabIssue(startLabSequence(appContext, chat.localModels, row.id))
                     row.id.startsWith("lab:") -> LocalModel.catalog.find { it.name == id.substringBefore(':') }?.let {
-                        startLab(appContext, chat.localModels, it, id.substringAfter(':', "").toIntOrNull(), resume = true)
+                        reportLabIssue(startLab(appContext, chat.localModels, it, id.substringAfter(':', "").toIntOrNull(), resume = true))
                     }
                     row.id.startsWith("brain-web:") -> {
                         val parts = id.split(':')
@@ -545,6 +734,9 @@ private fun HelenaWorkspace(
                 }
             }) { openTasks(false, "", it) }
             else if (labOpen) LocalLabScreen(chat.localModels, chat.busy || queue.busy || media.working || memoryAnalysis.running) { labOpen = false }
+            else if (settingsOpen) SettingsHub(laCremeSettings(counts, targets, BuildConfig.VERSION_NAME)) { settingsOpen = false }
+            else if (hubOpen) MoreHub(laCremeHubItems(counts, targets), close = { hubOpen = false },
+                openSettings = { hubOpen = false; settingsOpen = true })
             else when (section) {
                 WorkspaceSection.HELENA -> HelenaChatScreen(
                     chat, browser,
@@ -559,13 +751,32 @@ private fun HelenaWorkspace(
                     },
                     newTask = { openTasks(true, chat.draft.trim(), null) },
                     delegationTasks = queue.tasks.filter {
-                        it.projectId == chat.project?.id && chat.taskThread(it.id) == chat.activeThread
+                        it.projectId == chat.project?.id && chat.taskThreadOrNull(it.id) == chat.activeThread
                     }.take(3),
                     openTask = { openTasks(false, "", it) },
                     officeSettings = officeSettings,
                     clearOfficeSettings = { officeSettings = null },
                     newMedia = { mediaDialog = true },
                     mediaWorking = media.working || queue.busy || memoryCommand != null,
+                    openDrawer = { drawerOpen = true },
+                    // 0.8.1 · Arrastar da esquerda para a direita na conversa abre o mesmo histórico do ☰.
+                    historySwipe = Modifier.historySwipe(drawerGesture,
+                        enabled = !drawerOpen && !hubOpen && !settingsOpen && !activitiesOpen && !labOpen) { drawerOpen = it },
+                    activityCount = runningCount,
+                    openActivities = openActivities,
+                    mediaAvailable = media.tabs().isNotEmpty(),
+                    openSource = { id -> OsRef.decode(id)?.let(openOs) ?: run { memoryFocus = id; selectSection(WorkspaceSection.MEMORY) } },
+                    todayNeeds = personalOs.needsHere,
+                    openToday = showToday,
+                    teamActivity = tasksInSpace(queue.tasks,chat.project?.id).mapNotNull { task ->
+                        val route = task.current?.route ?: return@mapNotNull null
+                        when (task.state) {
+                            DelegationState.RUNNING -> route.name to "trabalhando"
+                            DelegationState.MANUAL -> route.name to "aguardando você"
+                            DelegationState.QUEUED -> if (task.current?.attempt == Attempt.RETRY) route.name to "pausa por limite" else null
+                            else -> null
+                        }
+                    }.distinct().take(4),
                     mediaControls = {
                         ImageVideoControls(
                             media = media,
@@ -576,22 +787,127 @@ private fun HelenaWorkspace(
                             endJob = { scope.launch { media.endTask(showChat) } },
                             generateWan = { mediaTask = scope.launch { media.switchToWan(showChat) } },
                             importImage = importImage,
-                            exportMedia = exportMedia
+                            exportMedia = exportMedia,
+                            origin = "${chat.project?.id ?: "geral"}:${chat.activeThread}"
                         )
                     }
                 ) { prompt ->
-                    val delegated = delegatedRequest(prompt) ?: directOfficeRequest(prompt)?.takeIf { request ->
-                        employees.any { normalizedLabel(it.name) == request.target } ||
+                    // 0.8.2 · Motor Central de Orquestração: escolha pendente, acompanhamento e pedidos de execução que a
+                    // Helena planeja, distribui, acompanha e consolida. Conversa comum e perguntas seguem o caminho normal.
+                    // 0.8.3 · Pedido ao Codex (prefixo ou seletor da conversa): prévia exata antes de qualquer envio.
+                    if (codexFromChat(prompt, chat, scope)) return@HelenaChatScreen true
+                    r4Inventory(prompt)?.let { kind ->
+                        if (containsCredential(prompt)) chat.rejectSensitiveCommand()
+                        else {
+                            val result = when (kind) {
+                                R4CodexInventory.AI -> {
+                                    val local = buildToolWorld(workspace, browser, chat, media, queue, brain)
+                                    "Configuração local · sem testar conexão ou cota.\n\n" + executorsOverview(Engine.entries.filter { it in chat.connected }.map { it.title },
+                                        local.tabs, local.team, chat.localModels.selected.title.takeIf { chat.localModels.enabled })
+                                }
+                                R4CodexInventory.PROJECTS -> chat.projects.joinToString("\n") { "• ${it.title}" }
+                                    .ifEmpty { "Nenhum projeto cadastrado." }
+                                R4CodexInventory.TASKS -> "Escritório · ${chat.project?.title ?: "conversa geral"}\n" + queue.tasks.filter { it.projectId == chat.project?.id }
+                                    .joinToString("\n") { "• ${it.state.title} · ${it.request.take(95)}" }
+                                    .ifEmpty { "Nenhuma tarefa do escritório neste espaço." }
+                            }
+                            chat.recordMemoryAction(prompt, result, tool = "Inventário local · sem consulta externa")
+                        }
+                        return@HelenaChatScreen true
+                    }
+                    // 0.8.4.1 · 005 · Criar tarefa simples: prévia editável em Tarefas e registro local único ao confirmar.
+                    simpleTaskRequest(prompt)?.let { request ->
+                        if (containsCredential(prompt)) chat.rejectSensitiveCommand()
+                        else {
+                            val existing = existingOpenTask(queue.tasks, chat.project?.id, request)
+                            if (existing != null) openTasks(false, "", existing.id) else openTasks(true, request, null)
+                        }
+                        return@HelenaChatScreen true
+                    }
+                    if (orchestrateFromChat(prompt, chat, scope)) return@HelenaChatScreen true
+                    // 0.8.0 · "Onde parei?", "O que precisa de mim?", "Qual é o próximo passo?": resposta local com fontes
+                    // clicáveis, sem provedor. Registros e sugestões ficam separados; ambiguidade pede seleção.
+                    val continuity = personalQuestion(prompt)
+                    if (continuity != null) {
+                        if (containsCredential(prompt)) chat.rejectSensitiveCommand() else answerContinuity(prompt, continuity)
+                        return@HelenaChatScreen true
+                    }
+                    // 0.7.4 · Motor de ferramentas: estado interno, delegação dirigida e memória antes do chat livre.
+                    val world = buildToolWorld(workspace, browser, chat, media, queue, brain)
+                    val state = stateIntent(prompt)
+                    // 0.8.4.1 · 008 · Busca explícita em todos os projetos: local, com escopo dito na resposta.
+                    globalSearchTerm(prompt)?.let { term ->
+                        if (containsCredential(prompt)) chat.rejectSensitiveCommand()
+                        else if (routeIdle0841(memoryCommand, chat, queue)) memoryCommand = scope.launch {
+                            try {
+                                val recall = brain.recall(term, null).copy(projectScoped = false)
+                                chat.recordMemoryAction(prompt, memoryAnswer(recall).replaceFirst("_Escopo: memória geral._",
+                                    "_Escopo: todos os projetos, só neste aparelho. Nada foi enviado a provedores._"),
+                                    recallSources(recall), tool = "Segundo Cérebro · todos os projetos")
+                            } finally { memoryCommand = null }
+                        }
+                        return@HelenaChatScreen true
+                    }
+                    // 0.8.4.1 · 007 · Pergunta sobre IAs/executores: resposta local separando API, aba, equipe e aparelho.
+                    if (state == null && asksExecutors(prompt) && !containsCredential(prompt)) {
+                        chat.recordMemoryAction(prompt, executorsOverview(
+                            Engine.entries.filter { it in chat.connected }.map { it.title }, world.tabs, world.team,
+                            chat.localModels.selected.title.takeIf { chat.localModels.enabled }?.let { "Helena Local · $it" }),
+                            tool = "Estado da Helena · lido no aparelho")
+                        return@HelenaChatScreen true
+                    }
+                    val directed = parseDelegation(prompt, knownWorkerNames(world))
+                        ?.takeIf { singleImageRequest(prompt) == null && !requestsImageVideo(prompt) }
+                    val toolCall = when {
+                        state != null -> when (state.first) {
+                            HelenaIntent.TEAM -> ToolCall(HelenaTools.ListTeam)
+                            HelenaIntent.TEAM_READY -> ToolCall(HelenaTools.ListTeam, mapOf("filtro" to "disponiveis"))
+                            HelenaIntent.CAPABILITIES -> ToolCall(HelenaTools.TeamCapabilities, mapOf("nome" to state.second))
+                            HelenaIntent.TABS -> ToolCall(HelenaTools.ListTabs)
+                            HelenaIntent.ACTIVITIES -> ToolCall(HelenaTools.ListActivities)
+                            HelenaIntent.TASK_RESULT -> ToolCall(HelenaTools.TaskResult)
+                            HelenaIntent.REORGANIZE -> ToolCall(HelenaTools.MemoryReorganize)
+                        }
+                        directed != null && (directed.target == null || explicitDelegation(prompt) ||
+                            resolveMember(directed.target, world) != TargetMatch.Missing) ->
+                            ToolCall(HelenaTools.Delegate, buildMap {
+                                put("pedido", directed.task)
+                                directed.target?.let { put("funcionario", it) }
+                            })
+                        else -> null
+                    }
+                    val routeIdle = memoryCommand == null && !chat.busy && chat.progress == null && !chat.connectionBusy &&
+                        !chat.importing && !queue.busy && !chat.routing
+                    if (toolCall != null) {
+                        if (containsCredential(prompt)) chat.rejectSensitiveCommand()
+                        else if (routeIdle) memoryCommand = scope.launch {
+                            try { runToolRequest(prompt, toolCall, world, chat, queue, brain, taskCandidates) }
+                            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                            catch (failure: Exception) { chat.recordMemoryAction(prompt, failure.message ?: "A ferramenta não pôde ser executada.") }
+                            finally { memoryCommand = null }
+                        }
+                        true
+                    } else run {
+                    val delegated = directedWebText(prompt, employees, workspace.tabs()) ?: delegatedRequest(prompt) ?: directOfficeRequest(prompt)?.takeIf { request ->
+                        employees.any { sameOfficeName(it.name, request.target) || normalizedLabel(it.id) == request.target } ||
                             Engine.entries.any { normalizedLabel(it.title) == request.target }
-                    }?.let { prompt.trim() }
+                    }?.let { prompt.trim() } ?: teamOrder(prompt)
                     val memory = memoryIntent(prompt)
-                    if (memory != null) {
+                    val lookup=queryMemory(prompt)
+                    if(lookup!=null){
+                        if(containsCredential(prompt)) chat.rejectSensitiveCommand()
+                        else if(routeIdle) memoryCommand=scope.launch {
+                            try { chat.answerFromMemory(prompt, MemoryAsk(lookup, true)) }
+                            finally {memoryCommand=null}
+                        }
+                        true
+                    } else if (memory != null) {
                         if (containsCredential(prompt)) chat.rejectSensitiveCommand()
                         else if (memoryCommand == null && !chat.busy && chat.progress == null && !chat.connectionBusy && !chat.importing) {
                             val previous = chat.entries.lastOrNull { !it.summary && it.engine == null && it.localModel == null }?.text
                             memoryCommand = scope.launch {
                                 try {
-                                    val message = withContext(Dispatchers.IO) { brain.reviewCommand(memory, previous) }
+                                    val message = withContext(Dispatchers.IO) { brain.reviewCommand(memory, previous, prompt, chat.project?.id) }
                                     chat.recordMemoryAction(prompt, message)
                                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                                     throw cancelled
@@ -601,7 +917,7 @@ private fun HelenaWorkspace(
                             }
                         }
                         true
-                    } else if (delegated != null) {
+                    } else if (delegated != null && singleImageRequest(prompt) == null) {
                         if (containsCredential(delegated)) chat.rejectSensitiveCommand()
                         else {
                             openTasks(true, delegated, null)
@@ -613,14 +929,25 @@ private fun HelenaWorkspace(
                             if (containsCredential(prompt)) {
                                 chat.rejectSensitiveCommand()
                             } else if (imageRequest != null && imageRequest.second.isBlank()) {
-                                chat.recordTabAction("Diga o que a imagem deve mostrar na aba “${imageRequest.first}”.")
+                                chat.recordTabAction("O que a imagem deve mostrar? Complete o pedido para a aba “${imageRequest.first}”.")
+                                chat.updateDraft("Na aba ${imageRequest.first}, gere uma imagem ")
                             } else if (media.hasPendingTask) {
                                 chat.recordTabAction("Retome ou encerre a tarefa aberta antes de iniciar outra.")
                             } else {
-                                chat.recordTabAction(if (imageRequest != null) "Vou enviar o pedido de imagem à aba indicada." else "Vou preparar o fluxo Imagem → Vídeo.")
                                 val request = prompt.trim()
-                                mediaTask = scope.launch {
-                                    media.startRequest(request, ::planMediaRequest, openMediaTab, showChat)
+                                if (imageRequest != null) {
+                                    try {
+                                        val plan = checkNotNull(singleImagePlan(request, media.tabs(), employees))
+                                        chat.recordTabAction("Vou abrir a aba indicada para enviar o pedido de imagem.")
+                                        mediaTask = scope.launch { media.start(plan, openMediaTab, showChat) }
+                                    } catch (failure: ApiFailure) {
+                                        chat.recordTabAction(failure.message ?: "Confira a aba e as permissões.")
+                                    }
+                                } else {
+                                    chat.recordTabAction("Vou preparar o fluxo Imagem → Vídeo.")
+                                    mediaTask = scope.launch {
+                                        media.startRequest(request, ::planMediaRequest, openMediaTab, showChat)
+                                    }
                                 }
                             }
                         }
@@ -628,10 +955,74 @@ private fun HelenaWorkspace(
                     } else if (requestsSessionCheck(prompt)) {
                         verifySessions(prompt)
                         true
-                    } else openTabFromChat(prompt, workspace, chat) { selectSection(WorkspaceSection.TABS) }
+                    } else if (openTabFromChat(prompt, workspace, chat) { selectSection(WorkspaceSection.TABS) }) true
+                    else {
+                        // Chat livre: antes, confere se é pergunta à memória e se a frase diverge de uma decisão aprovada.
+                        if (routeIdle) {
+                            chat.routing = true
+                            memoryCommand = scope.launch {
+                                try {
+                                    val graph = withContext(Dispatchers.IO) { runCatching { brain.scopedGraph(chat.project?.id) }.getOrNull() }
+                                    val ask = graph?.let { memoryQuestion(prompt, it) }
+                                    if (ask?.explicit == true && !containsCredential(prompt)) {
+                                        chat.answerFromMemory(prompt, ask)
+                                    } else {
+                                        if (graph != null && looksLikeDecision(prompt) && !containsCredential(prompt)) {
+                                            val (found, staged) = withContext(Dispatchers.IO) {
+                                                runCatching { brain.stageDivergence(prompt, chat.project?.id) }.getOrDefault(emptyList<Divergence>() to false)
+                                            }
+                                            if (found.isNotEmpty()) chat.queueNotice(divergenceNotice(found, staged))
+                                        }
+                                        chat.routing = false
+                                        if (chat.draft.trim() == prompt.trim()) {
+                                            if (chat.connected.isEmpty() && !chat.localModels.enabled) chat.needsConnection = true
+                                            else chat.submit()
+                                        }
+                                    }
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                                catch (_: Exception) { if (chat.draft.trim() == prompt.trim()) chat.submit() }
+                                finally {
+                                    chat.routing = false
+                                    memoryCommand = null
+                                    chat.flushNotices()
+                                }
+                            }
+                        }
+                        true
+                    }
+                    }
                 }
+                WorkspaceSection.TODAY -> TodayScreen(
+                    TodayState(personalOs.today, personalOs.general || chat.project == null, chat.project != null,
+                        chat.project?.title ?: OsGeneralTitle,
+                        chat.threadTitle.ifBlank { "Conversa anterior" },
+                        chat.mode.title + if (chat.mode == RouteMode.AUTO && chat.localModels.enabled) " · ${chat.localModels.selected.title}" else "",
+                        when {
+                            chat.busy || chat.routing -> "A Helena está respondendo; trocar de espaço fica bloqueado até terminar."
+                            chat.connected.isEmpty() && !chat.localModels.enabled -> "Sem inteligência configurada: perguntas de continuidade e Hoje funcionam; o chat livre não."
+                            else -> null
+                        },
+                        osNotice ?: personalOs.message, System.currentTimeMillis()),
+                    openMenu = { drawerOpen = true },
+                    openItem = { openOs(it.ref) },
+                    chooseGeneral = { personalOs.chooseGeneral(it) },
+                    openChat = showChat,
+                    openTabs = { selectSection(WorkspaceSection.TABS) },
+                    openProjects = { selectSection(WorkspaceSection.PROJECTS) },
+                    ask = { question ->
+                        showChat()
+                        personalQuestion(question)?.let { answerContinuity(question, it) }
+                    }
+                )
                 WorkspaceSection.TABS -> WebTabs(
                     workspace, browser, expandedBrowser, requestedTab,
+                    chat = chat,
+                    openApi = { intelligenceLocal = false; intelligenceOpen = true },
+                    returnProject = { id ->
+                        val error = chat.switchSpace(id)
+                        if (error == null) { expandedBrowser = false; selectSection(WorkspaceSection.PROJECTS) }
+                        else android.widget.Toast.makeText(appContext,error,android.widget.Toast.LENGTH_LONG).show()
+                    },
                     onTabRequestConsumed = { requestedTab = null },
                     canUseImage = { tab, saved -> media.canUseDownloadedImage(tab, saved) },
                     useImage = { saved ->
@@ -642,34 +1033,58 @@ private fun HelenaWorkspace(
                     }
                 ) { expandedBrowser = it }
                 WorkspaceSection.MEMORY -> BrainScreen(brain, chat.projects, memoryAnalysis,
-                    memoryReview, { memoryReview = false }, webWorkers, { brainWeb = it }) { project ->
+                    memoryReview, { memoryReview = false }, webWorkers, { brainWeb = it },
+                    onProjectsChanged = chat::afterMemoryR4, openNode = memoryFocus, consumeNode = { memoryFocus = null }) { project ->
                     if (!chat.busy && !chat.importing && chat.progress == null) {
                         chat.selectProject(project)
                         showChat()
                     }
                 }
-                WorkspaceSection.PROJECTS -> ProjectWorkspace(
-                    chat,
-                    pickProject = {
-                        showChat()
-                        pickProject()
-                    },
-                    openBackup = openBackup,
-                    backupEnabled = !chat.busy && !chat.importing && !media.working && !queue.busy,
-                    selectProject = { project ->
-                        chat.selectProject(project)
-                        showChat()
-                    }
+                WorkspaceSection.PROJECTS -> ProjectDesk(
+                    chat, { showChat();pickProject() }, openBackup,
+                    !chat.busy && !chat.importing && !media.working && !queue.busy,
+                    { id -> memoryFocus=id; selectSection(WorkspaceSection.MEMORY) },
+                    { id -> openTasks(id==null,"",id) }, { showChat() },
+                    pickSkill = { skillImport.launch(arrayOf("text/markdown", "text/plain", "application/octet-stream")) },
+                    exportSkill = { skill -> skillExporting = skill; skillExport.launch("SKILL-${skillSlug(skill.name)}.md") }
                 )
             }
         }
         val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
         if (!expandedBrowser && !keyboardVisible && !labOpen) {
-            WorkspaceDock(
-                section, tabsEnabled = !chat.checkingTabs, projectsEnabled = !chat.busy && !chat.importing,
-                select = selectSection
-            )
+            // 0.8.1 · Tocar em Helena na barra é uma intenção própria: abre um composer novo no espaço ativo.
+            // Restauração (ícone, recentes, desbloqueio, recriação) e aberturas por ID continuam usando navigateTo/showChat.
+            LaCremeNavBar(currentDestination, tabsEnabled = !chat.checkingTabs, activityRunning = runningCount > 0,
+                todayNeeds = personalOs.needsHere, select = { destination ->
+                    navigateTo(destination)
+                    if (destination == LaCremeDestination.HELENA) chat.startFreshChat()?.let { reason ->
+                        android.widget.Toast.makeText(appContext, reason, android.widget.Toast.LENGTH_LONG).show()
+                    }
+                })
         }
+    }
+    ConversationDrawer(
+        visible = drawerOpen, chat = chat, gesture = drawerGesture, setVisible = { drawerOpen = it },
+        openHelena = { navigateTo(LaCremeDestination.HELENA) },
+        openProjects = { hubOpen = false; settingsOpen = false; selectSection(WorkspaceSection.PROJECTS) },
+        manage = { manageThreads = true },
+        newChat = { navigateTo(LaCremeDestination.HELENA); chat.startFreshChat()?.let { reason ->
+            android.widget.Toast.makeText(appContext, reason, android.widget.Toast.LENGTH_LONG).show() } }
+    )
+    osMissing?.let { ref ->
+        // 0.8.0 · O registro sumiu (apagado, restaurado sem ele, projeto removido): explica e deixa escolher outro destino.
+        AlertDialog(onDismissRequest = { osMissing = null },
+            title = { Text("Registro não encontrado") },
+            text = { Text("${ref.kind.title} não existe mais neste aparelho (pode ter sido apagado, cancelado ou restaurado sem ele). " +
+                "Nada foi criado no lugar. Escolha outro destino.") },
+            confirmButton = { TextButton(onClick = { osMissing = null; showToday() }) { Text("Ver Hoje") } },
+            dismissButton = {
+                Row {
+                    if (ref.projectId != null && chat.projects.any { it.id == ref.projectId })
+                        TextButton(onClick = { osMissing = null; if (chat.switchSpace(ref.projectId) == null) selectSection(WorkspaceSection.PROJECTS) }) { Text("Abrir o projeto") }
+                    TextButton(onClick = { osMissing = null; showChat() }) { Text("Conversa atual") }
+                }
+            })
     }
     brainWeb?.let { request ->
         if (webWorkers.any { it.id == request.worker.id }) BrainWebDialog(brain, request, openTab = {
@@ -750,17 +1165,25 @@ private fun HelenaWorkspace(
     if (officeOpen) {
         val tabs = workspace.tabs()
         val tabsById = tabs.associateBy(AccountTab::id)
+        LaunchedEffect(browser, employees.map { it.link }) {
+            val linked = employees.filter { it.link.kind == OfficeKind.WEB }.map { it.link.target }.toSet()
+            tabs.filter { it.id in linked }.forEach { browser.probeOpenTab(it) }
+        }
         val mediaTabIds = media.tabs().map(AccountTab::id).toSet()
         val sources = tabs.map { officeWebSource(it, it.id in mediaTabIds) } +
             chat.connected.sortedBy { it.title }.map(::officeApiSource) +
             chat.localModels.installed.sortedBy { it.title }.map(::officeLocalSource)
+        val officeSnapshot = withTaskActivity(delegationCandidates(employees, tabs, browser, chat, media, queue.tasks), queue.tasks)
+        val officeStatus = officeSnapshot.associate { it.employee.id to it.status }
         OfficePanel(
             employees, sources, { member ->
-                val base = currentOfficeStatus(member, tabsById, browser, chat, media)
-                val activity = delegationActivity(queue.tasks, member.id)
-                if (base.activity == OfficeActivity.IDLE && activity != OfficeActivity.IDLE) base.copy(activity = activity)
-                else base
+                officeStatus[member.id] ?: run {
+                    val base = currentOfficeStatus(member, tabsById, browser, chat, media)
+                    val activity = delegationActivity(queue.tasks, member.id)
+                    if (base.activity == OfficeActivity.IDLE && activity != OfficeActivity.IDLE) base.copy(activity = activity) else base
+                }
             },
+            readyIds = readyEmployeeIds(teamMembers(officeSnapshot, employees, tabs)),
             usage = queue::usageLines,
             operationBusy = chat.busy || chat.connectionBusy || media.working || chat.progress != null,
             message = officeMessage,
@@ -803,11 +1226,22 @@ private fun HelenaWorkspace(
             }
         )
     }
+    if (manageThreads) HelenaThreadHistory(chat) { manageThreads = false }
+    if (intelligenceOpen) ConnectionsDialog(chat, browser,
+        if (intelligenceLocal) OfficeLink(OfficeKind.LOCAL, LocalModel.LFM.name) else null) {
+        intelligenceOpen = false
+        intelligenceLocal = false
+    }
+    if (genesisOpen) GenesisScreen(chat.genesis) { genesisOpen = false }
     if (mediaDialog) {
-        ImageVideoDialog(media.tabs(), dismiss = { mediaDialog = false }) { plan ->
+        ImageVideoDialog(media.tabs(), dismiss = { mediaDialog = false },manualStart={ plan ->
+            mediaDialog=false
+            mediaTask=scope.launch {media.manual(plan,importImage)}
+        }) { plan ->
             mediaDialog = false
             mediaTask = scope.launch { media.start(plan, openMediaTab, showChat) }
         }
+    }
     }
 }
 
@@ -836,6 +1270,9 @@ private fun WebTabs(
     browser: AccountBrowser,
     expanded: Boolean,
     requestedTab: String?,
+    chat: HelenaChat,
+    openApi: () -> Unit,
+    returnProject: (String) -> Unit,
     onTabRequestConsumed: () -> Unit,
     canUseImage: (AccountTab, PublishedTabDownload) -> Boolean,
     useImage: (PublishedTabDownload) -> Unit,
@@ -866,7 +1303,7 @@ private fun WebTabs(
     var editing by remember { mutableStateOf<AccountTab?>(null) }
     var removing by remember { mutableStateOf<AccountTab?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
-    val tabScroll = rememberLazyListState()
+    var switcherOpen by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(requestedTab) {
         if (requestedTab != null) {
@@ -900,71 +1337,60 @@ private fun WebTabs(
     }
     Column(Modifier.fillMaxSize()) {
         if (!expanded) {
+            // 0.8.1 · Cabeçalho compacto: conta e domínio da aba atual, contador que abre o seletor e nova aba.
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 16.dp, end = 5.dp),
+                Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                LaCremeMark(Modifier.size(29.dp))
-                Spacer(Modifier.width(9.dp))
-                Text("Abas", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold)
-                IconButton(onClick = { accountListOpen = !accountListOpen }) {
-                    Icon(
-                        Icons.Outlined.ManageAccounts, contentDescription = "Contas das abas",
-                        tint = if (accountListOpen) Lavender else Muted
-                    )
+                Surface(onClick = { if (tabs.isNotEmpty()) switcherOpen = true }, shape = RoundedCornerShape(18.dp), color = Panel,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                    Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(8.dp).clip(RoundedCornerShape(50)).background(if (selected != null) Lavender else Muted))
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(selected?.let { tabTitle(it) } ?: "Nenhuma aba aberta", style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            selected?.let { Text(tabDomain(it), style = MaterialTheme.typography.labelSmall, color = Muted, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis) }
+                        }
+                    }
                 }
-                IconButton(onClick = {
-                    accountListOpen = false
-                    creating = true
-                }) {
+                if (tabs.isNotEmpty()) IconButton(onClick = { switcherOpen = true }) {
+                    Box(Modifier.size(26.dp).border(2.dp, Lavender, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
+                        Text("${tabs.size}", style = MaterialTheme.typography.labelMedium, color = Lavender)
+                    }
+                }
+                IconButton(onClick = { accountListOpen = !accountListOpen }) {
+                    Icon(Icons.Outlined.ManageAccounts, contentDescription = "Contas das abas", tint = if (accountListOpen) Lavender else Muted)
+                }
+                IconButton(onClick = { accountListOpen = false; creating = true }) {
                     Icon(Icons.Default.Add, contentDescription = "Nova aba", tint = Lavender)
                 }
             }
-            if (tabs.isNotEmpty()) {
-                Surface(
-                    color = Panel, shape = RoundedCornerShape(22.dp),
-                    modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 4.dp)
-                ) {
-                    LazyRow(
-                        state = tabScroll,
-                        modifier = Modifier.selectableGroup(),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        items(tabs, key = { it.id }) { tab ->
-                            val active = tab.id == selectedId
-                            Row(
-                                Modifier.widthIn(max = 210.dp).heightIn(min = 40.dp)
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(if (active) Selected else Panel)
-                                    .selectable(active, role = Role.Tab, onClick = {
-                                        selectAccount(tab.id)
-                                        accountListOpen = false
-                                    })
-                                    .padding(horizontal = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(7.dp)
-                            ) {
-                                if (active) {
-                                    Box(Modifier.size(6.dp).clip(RoundedCornerShape(50)).background(Lavender))
-                                }
-                                val label = when {
-                                    tab.provider == Provider.CHATGPT && tab.label != tab.provider.title &&
-                                        !tab.label.contains("ChatGPT", ignoreCase = true) -> "GPT · ${tab.label}"
-                                    else -> tab.label
-                                }
-                                Text(
-                                    label, color = if (active) Lavender else Muted,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis
-                                )
+        }
+        if (switcherOpen) AlertDialog(onDismissRequest = { switcherOpen = false },
+            title = { Text(if (tabs.size == 1) "1 aba" else "${tabs.size} abas") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 460.dp)) {
+                    items(tabs, key = { it.id }) { tab ->
+                        val active = tab.id == selectedId
+                        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(14.dp))
+                            .background(if (active) Selected else Color.Transparent)
+                            .selectable(active, role = Role.Tab, onClick = { selectAccount(tab.id); accountListOpen = false; switcherOpen = false })
+                            .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(8.dp).clip(RoundedCornerShape(50)).background(if (active) Lavender else Line))
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(tabTitle(tab), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    color = if (active) Lavender else Ink)
+                                Text(tabDomain(tab), style = MaterialTheme.typography.labelSmall, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
                 }
-            }
-        }
+            },
+            confirmButton = { TextButton(onClick = { switcherOpen = false; accountListOpen = false; creating = true }) { Text("Nova aba") } },
+            dismissButton = { TextButton(onClick = { switcherOpen = false }) { Text("Fechar") } })
         Column(Modifier.weight(1f).fillMaxWidth()) {
             if (selected == null) {
                 AccessPanel("Abra sua primeira aba", "Escolha um serviço para começar.", "Nova aba") { creating = true }
@@ -1033,6 +1459,14 @@ private fun WebTabs(
                             DropdownMenuItem(text = {
                                 Text(if (browser.supportsProfiles) "WebView com perfis isolados" else "WebView sem perfis isolados")
                             }, enabled = false, onClick = {})
+                            selected.originProject?.let { id ->
+                                chat.projects.find { it.id == id }?.let { origin ->
+                                    DropdownMenuItem(text = { Text("Voltar a " + origin.title) }, onClick = {
+                                        menuOpen = false
+                                        returnProject(id)
+                                    })
+                                }
+                            }
                             DropdownMenuItem(text = { Text(browser.webViewDescription()) }, enabled = false, onClick = {})
                             if (embedded) {
                                 DropdownMenuItem(
@@ -1106,21 +1540,26 @@ private fun WebTabs(
                                     TextButton(onClick = browser::openGmailAlongside) { Text("Gmail ao lado") }
                                 }
                             }
-                            status.notice?.let { notice ->
+                            if (status.federatedHost == null && status.host != null) status.notice?.let { notice ->
                                 Text(
                                     notice, Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                     color = Muted, style = MaterialTheme.typography.bodySmall
                                 )
                             }
                             if (status.federatedHost != null) {
-                                TextButton(onClick = { browser.openProviderInBrowser(selected) }) {
-                                    Text("Entrar com ${externalIdentityName(status.federatedHost)} no navegador")
+                                // 002 · Três respostas diretas: suporte interno, onde fica a sessão e a alternativa.
+                                val guide = federatedGuide(status.federatedHost, selected.provider.title)
+                                Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(guide.support, style = MaterialTheme.typography.bodyMedium)
+                                    Text(guide.session, color = Muted, style = MaterialTheme.typography.bodySmall)
+                                    Text(guide.alternative, color = Muted, style = MaterialTheme.typography.bodySmall)
                                 }
-                                Text(
-                                    "Escolha o método de entrada no site. Use Voltar para retornar à aba. A sessão externa fica separada.",
-                                    Modifier.padding(horizontal = 12.dp),
-                                    color = Muted, style = MaterialTheme.typography.bodySmall
-                                )
+                                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                                    TextButton(onClick = { browser.returnToService(selected) }) { Text("Voltar à aba") }
+                                    TextButton(onClick = { browser.openProviderInBrowser(selected) }) {
+                                        Text("Abrir no navegador do aparelho")
+                                    }
+                                }
                             }
                             if (status.signInRecovery == SignInRecovery.FAILED) {
                                 TextButton(
@@ -1134,8 +1573,27 @@ private fun WebTabs(
                                     modifier = Modifier.fillMaxSize(),
                                     onRelease = browser::detach
                                 )
-                                if (status.signInRecovery != null) {
-                                    Surface(Modifier.matchParentSize(), color = Night) {}
+                                // 003 · Área vazia nunca fica muda: carregamento, retorno do login ou página interrompida
+                                // aparecem na hora, com recarregar depois de alguns segundos.
+                                val waiting = status.signInRecovery != null || status.loading ||
+                                    (status.notice != null && status.host == null && status.federatedHost == null)
+                                if (waiting) Surface(Modifier.matchParentSize(), color = Night) {
+                                    var slow by remember(selected.id, status.host, status.loading) { mutableStateOf(false) }
+                                    LaunchedEffect(selected.id, status.host, status.loading) { kotlinx.coroutines.delay(12_000); slow = true }
+                                    Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center,
+                                        horizontalAlignment = Alignment.CenterHorizontally) {
+                                        val interrupted = !status.loading && status.signInRecovery == null
+                                        if (!interrupted && status.signInRecovery != SignInRecovery.FAILED)
+                                            CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
+                                        Spacer(Modifier.height(12.dp))
+                                        Text(when {
+                                            status.signInRecovery == SignInRecovery.FAILED -> "O retorno do login não terminou."
+                                            status.signInRecovery != null -> "Voltando para ${selected.label}…"
+                                            interrupted -> status.notice.orEmpty()
+                                            else -> "Carregando ${status.host ?: selected.host}…"
+                                        }, color = Muted, style = MaterialTheme.typography.bodyMedium)
+                                        if (slow || interrupted) TextButton(onClick = { browser.reload(selected) }) { Text("Recarregar") }
+                                    }
                                 }
                             }
                         }
@@ -1147,10 +1605,10 @@ private fun WebTabs(
                             ) { browser.dismissDownload(selected.id) }
                         }
                     }
-                } else if (selected.provider.embeddedHosts.isEmpty()) {
+                } else if (selected.allowedHosts.isEmpty()) {
                     AccessPanel(
                         selected.label,
-                        "Este serviço está disponível pelo navegador do Android.",
+                        "Este endereço não pode abrir internamente com segurança. A aba foi preservada; confira o endereço ou abra voluntariamente no navegador do Android.",
                         "Abrir site no navegador"
                     ) { browser.openInBrowser(selected.home) }
                 } else {
@@ -1217,12 +1675,16 @@ private fun WebTabs(
     }
     if (creating) {
         NewTabDialog(
+            gemini = geminiOptions(Engine.GEMINI in chat.connected, chat.intelligence.geminiFreeConfirmed),
+            openApi = { creating = false; openApi() },
+            openGemini = { creating = false; browser.openInBrowser(Provider.GEMINI.home) },
             initialProvider = selected?.provider ?: Provider.CHATGPT,
             tabs = tabs,
             savedEmails = savedEmails,
             supportsProfiles = browser.supportsProfiles,
             dismiss = { creating = false },
-            add = { tab ->
+            add = { created ->
+                val tab = created.copy(originProject = chat.project?.id)
                 tabs = tabs + tab
                 tab.email?.let { savedEmails = savedEmails.withWebEmail(it) }
                 selectAccount(tab.id, emails = savedEmails)
@@ -1230,12 +1692,6 @@ private fun WebTabs(
                 creating = false
             }
         )
-    }
-    LaunchedEffect(selectedId, tabs.size, expanded) {
-        val index = tabs.indexOfFirst { it.id == selectedId }
-        if (!expanded && index >= 0 && tabScroll.layoutInfo.visibleItemsInfo.none { it.index == index }) {
-            tabScroll.scrollToItem(index)
-        }
     }
 
     editing?.let { tab ->
@@ -1421,10 +1877,10 @@ private fun AccountPanel(
                         items(accounts, key = { it.id }) { account ->
                             val active = account.id == selectedId
                             val detail = when {
-                                account.provider.embeddedHosts.isEmpty() -> "Navegador do Android"
+                                account.allowedHosts.isEmpty() -> "Endereço não interno"
                                 !account.usesInternalBrowser(supportsProfiles) -> "Requer WebView atualizada"
-                                account.email != null -> account.email
-                                else -> "Perfil independente"
+                                account.email != null -> "${account.host} • ${account.email}"
+                                else -> "${account.host} • Perfil independente"
                             }
                             HorizontalDivider(color = Line)
                             Row(
@@ -1465,6 +1921,9 @@ private fun AccountPanel(
 
 @Composable
 private fun NewTabDialog(
+    gemini: List<GeminiOption>,
+    openGemini: () -> Unit,
+    openApi: () -> Unit,
     initialProvider: Provider,
     tabs: List<AccountTab>,
     savedEmails: List<String>,
@@ -1479,8 +1938,8 @@ private fun NewTabDialog(
     var showEmails by remember { mutableStateOf(false) }
     val email = webEmailOrNull(emailDraft)
     val validEmail = emailDraft.isBlank() || email != null
-    val internalProvider = provider.embeddedHosts.isNotEmpty()
-    val home = if (provider == Provider.CUSTOM) httpsUri(address.trim())?.toString() else provider.home
+    val home = if (provider == Provider.CUSTOM) customTabAddress(address) else provider.home
+    val internalProvider = provider != Provider.CUSTOM || home != null
     val baseLabel = if (provider == Provider.CUSTOM) home?.let { httpsUri(it)?.host } ?: provider.title else provider.title
     val suggestedLabel = nextAccountLabel(label.trim().ifBlank { baseLabel }, tabs)
     AlertDialog(
@@ -1491,21 +1950,44 @@ private fun NewTabDialog(
                 Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Provider.entries.forEach { option ->
-                        FilterChip(selected = provider == option, onClick = { provider = option }, label = { Text(option.title) })
+                Visual085ProviderPicker(provider) { provider = it }
+                if (provider == Provider.GEMINI) {
+                    for (option in gemini) {
+                        when (option.access) {
+                            GeminiAccess.TAB_NO_LOGIN -> Text("Criar aba isolada", style = MaterialTheme.typography.titleSmall)
+                            GeminiAccess.BROWSER_ACCOUNT -> TextButton(onClick = openGemini) { Text(option.title) }
+                            GeminiAccess.HELENA_API -> TextButton(onClick = openApi) { Text("Configurar API da Helena") }
+                        }
+                        Text(option.detail, style = MaterialTheme.typography.bodySmall, color = Muted)
                     }
                 }
                 OutlinedTextField(
                     label, { label = it.take(48) }, label = { Text("Apelido (opcional)") },
-                    placeholder = { Text(nextAccountLabel(baseLabel, tabs)) }, singleLine = true
+                    placeholder = { Text(nextAccountLabel(baseLabel, tabs)) }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
                 )
                 if (label.isNotBlank() && label.trim() != suggestedLabel) {
                     Text("Esse apelido já existe. A nova aba será “$suggestedLabel”.", style = MaterialTheme.typography.bodySmall)
                 }
                 if (provider == Provider.CUSTOM) {
-                    OutlinedTextField(address, { address = it }, label = { Text("Endereço HTTPS") },
-                        singleLine = true, isError = address.isNotBlank() && home == null)
+                    OutlinedTextField(
+                        address, { address = it.take(2048) }, label = { Text("Endereço HTTPS") },
+                        placeholder = { Text("https://exemplo.com") },
+                        singleLine = true, isError = address.isNotBlank() && home == null,
+                        modifier = Modifier.fillMaxWidth(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
+                    )
+                    Text(
+                        when {
+                            address.isBlank() ->
+                                "Informe um endereço HTTPS público. A aba abre internamente, só neste host, com perfil próprio."
+                            home == null ->
+                                "Endereço recusado: use HTTPS público, sem credenciais, porta alternativa, rede local ou domínio enganoso."
+                            else ->
+                                "Host desta aba: ${httpsUri(home)?.host}. Outros hosts e subdomínios não serão autorizados automaticamente."
+                        },
+                        style = MaterialTheme.typography.bodySmall, color = Muted
+                    )
                 }
                 OutlinedTextField(
                     emailDraft, { emailDraft = it.take(254) },
@@ -1534,9 +2016,14 @@ private fun NewTabDialog(
                     color = Muted, style = MaterialTheme.typography.bodySmall)
                 Text(
                     when {
-                        !internalProvider -> "Este serviço abre pelo navegador do Android."
-                        supportsProfiles -> "Cada aba guarda uma sessão própria dentro do laCreme."
-                        else -> "Atualize o Android System WebView para usar contas separadas."
+                        provider == Provider.CUSTOM && address.isBlank() ->
+                            "Nenhum endereço foi informado ainda."
+                        !internalProvider ->
+                            "Este endereço não abre internamente com segurança."
+                        supportsProfiles ->
+                            "Cada aba guarda uma sessão própria dentro do laCreme."
+                        else ->
+                            "Sem perfis isolados neste WebView, a aba não abre internamente. Atualize o Android System WebView ou use o navegador externo voluntariamente."
                     },
                     style = MaterialTheme.typography.bodySmall, color = Muted
                 )
@@ -1592,3 +2079,18 @@ private fun SavedWebEmailDialog(
         confirmButton = { TextButton(onClick = close) { Text("Fechar") } }
     )
 }
+
+/** 0.8.1 · Nome da conta exibido nas abas (sem repetir o serviço). */
+internal fun tabTitle(tab: AccountTab): String = when {
+    tab.provider == Provider.CHATGPT && tab.label != tab.provider.title && !tab.label.contains("ChatGPT", ignoreCase = true) -> "GPT · ${tab.label}"
+    else -> tab.label
+}
+
+/** 0.8.1 · Domínio da aba (agrupado com o nome da conta), lido do endereço inicial salvo. */
+internal fun tabDomain(tab: AccountTab): String =
+    runCatching { android.net.Uri.parse(tab.home).host?.removePrefix("www.") }.getOrNull()?.takeIf { it.isNotBlank() }
+        ?: tab.provider.title
+
+/** Mesmo critério de ociosidade do roteamento de ferramentas do chat (0.8.4.1). */
+internal fun routeIdle0841(command: kotlinx.coroutines.Job?, chat: HelenaChat, queue: HelenaOrchestrator): Boolean =
+    command == null && !chat.busy && chat.progress == null && !chat.connectionBusy && !chat.importing && !queue.busy && !chat.routing

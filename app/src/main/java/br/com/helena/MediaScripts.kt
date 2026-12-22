@@ -41,6 +41,7 @@ internal object MediaScripts {
         };
         const turns = [...document.querySelectorAll(TurnSelector + ',' + RoleSelector)]
             .flatMap(node => {
+                if (node.closest('button,nav,form,[role="button"],[role="listbox"],[data-testid*="suggestion"],[data-testid*="starter"],[aria-hidden="true"]')) return [];
                 if (node.parentElement?.closest(TurnSelector)) return [];
                 const outer = node.matches(TurnSelector);
                 const inner = [...node.querySelectorAll(RoleSelector)].find(child => roleOf(child));
@@ -133,13 +134,9 @@ internal object MediaScripts {
             turns.filter(t => t.role === 'user').length === submission.userCount + 1;
         const generating = !!document.querySelector('[data-testid="stop-button"]');
         const observed = sameSubmission && submission.observed === key;
-        // Accept a new turn in the empty chat we submitted to, even if the site's
-        // decorative labels make its displayed text differ from the composer.
-        const appeared = newTurn && submission.userCount === 0 &&
-            (visibleText || generating) && Date.now() - submission.clickedAt < 30000;
-        if (!matches && !appeared && !observed) return 'wait';
-        if (sameSubmission && submission.observed && !observed && !matches) return 'wait';
-        if (sameSubmission && (matches || appeared)) submission.observed = key;
+        // Never accept suggested prompts or a count change as proof of submission.
+        if (!observed && (!matches || (sameSubmission && !newTurn))) return 'wait';
+        if (sameSubmission && matches && newTurn) submission.observed = key;
         if (state?.id === requestId && state.user === key) {
             if (state.remote) return JSON.stringify({url: state.remote});
             if (state.error) { delete window.__helenaReadMedia; return 'media-error'; }
@@ -240,6 +237,7 @@ internal object MediaScripts {
         if (!box || !chunks) return 'wait';
         const name = ${JSONObject.quote(name)};
         const mime = ${JSONObject.quote(mime)};
+        if (form?.querySelector('[data-testid*="attachment"] img,button[data-testid*="remove-attachment"],button[aria-label^="Remover anexo"]')) return 'draft';
         const data = new DataTransfer();
         data.items.add(new File(chunks, name, {type: mime}));
         const input = [...document.querySelectorAll('input[type="file"]')].find(el =>

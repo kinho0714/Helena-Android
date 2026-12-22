@@ -11,7 +11,10 @@ internal object TabDownloadScript {
             if (window !== window.top || !window.$Bridge || window.__lcDownloads) return;
             const transfers = new Map();
             let recentTap = -Infinity;
-            const queue = (address, name) => {
+            const queue = (address, name, fromNative) => {
+                // AUD-WEB-01: pagina nao inicia download sem gesto confiavel recente;
+                // chamada nativa (download listener do WebView) e a unica excecao.
+                if (!fromNative && performance.now() - recentTap >= 30000) return false;
                 if (!(address.startsWith('blob:') || address.startsWith('data:'))) return false;
                 if (transfers.size) return true;
                 let url;
@@ -19,12 +22,34 @@ internal object TabDownloadScript {
                 if (url.protocol === 'blob:' && url.origin !== location.origin) return false;
                 if (url.protocol === 'data:' && address.length > 16 * 1024 * 1024) return false;
                 const id = crypto.randomUUID();
-                const request = fetch(address).then(response => {
+                // AUD-WEB-03: leitura em fluxo com teto durante a leitura; blob sem
+                // tamanho nunca e materializado inteiro antes do limite.
+                const request = (async () => {
+                    const controller = new AbortController();
+                    const response = await fetch(address, {signal: controller.signal});
                     if (!response.ok) throw new Error();
-                    const size = Number(response.headers.get('content-length'));
-                    if (size > $MaxWebBlobBytes) throw new Error();
-                    return response.blob();
-                }).then(blob => ({size: blob.size, type: blob.type, blob}), () => null);
+                    const declared = Number(response.headers.get('content-length'));
+                    if (declared > $MaxWebBlobBytes) { controller.abort(); throw new Error(); }
+                    if (!response.body || !response.body.getReader) {
+                        // Sem fluxo: so com tamanho declarado dentro do teto.
+                        if (!(declared > 0 && declared <= $MaxWebBlobBytes)) { controller.abort(); throw new Error(); }
+                        const blob = await response.blob();
+                        if (blob.size > $MaxWebBlobBytes) throw new Error();
+                        return {size: blob.size, type: blob.type, blob};
+                    }
+                    const reader = response.body.getReader();
+                    const parts = [];
+                    let total = 0;
+                    for (;;) {
+                        const {done, value} = await reader.read();
+                        if (done) break;
+                        total += value.byteLength;
+                        if (total > $MaxWebBlobBytes) { controller.abort(); throw new Error(); }
+                        parts.push(value);
+                    }
+                    const type = response.headers.get('content-type') || '';
+                    return {size: total, type, blob: new Blob(parts, {type})};
+                })().then(result => result, () => null);
                 transfers.set(id, request);
                 setTimeout(() => {
                     if (!('result' in request)) transfers.delete(id);
@@ -68,7 +93,7 @@ internal object TabDownloadScript {
     """.trimIndent()
 
     fun prepare(url: String, name: String?) =
-        "window.__lcDownloads?.queue(${JSONObject.quote(url)}, ${JSONObject.quote(name.orEmpty())}) || false"
+        "window.__lcDownloads?.queue(${JSONObject.quote(url)}, ${JSONObject.quote(name.orEmpty())}, true) || false"
 
     fun metadata(id: String) = entry(id, """
         if (!s) return 'error';
@@ -103,4 +128,18 @@ internal object TabDownloadScript {
             $body
         })()
     """
+}
+
+// A página não pode autorizar a gravação só passando fromNative=true.
+internal class DownloadGesture085 {
+    private var at: Long? = null
+    private var document: String? = null
+    fun mark(now: Long, page: String?) { at = now; document = page }
+    fun valid(now: Long, page: String?): Boolean =
+        page != null && page == document && at?.let { now - it in 0L until 30000L } == true
+    fun consume(now: Long, page: String?): Boolean {
+        if (!valid(now,page)) return false
+        at = null
+        return true
+    }
 }

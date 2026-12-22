@@ -1,0 +1,11 @@
+# Integração final da laCreme 0.8.5
+Abra laCreme_085_CODEX.zip numa pasta nova, leia LEIA_PRIMEIRO.md e AUDITORIA_0841.md. Coloque os dois ZIPs menores originais ao lado de frentes.py e siga o contrato. Use a assinatura permanente da atualização anterior somente em ambiente confiável. Sem segredos nos logs. Não desinstale, não gere outra chave.
+
+Pré-verificação realizada em cópia descartável. Os arquivos originais estão intactos. O helper integrou 40 arquivos de projeto e 2 relatórios. Leia ambos. O teste Node real de 42 casos está anexo. Repita incluindo tools/helena-bridge/muse085.test.js junto das quatro suítes do kit. Os 16 arquivos do asset conferem com as fontes e control.js versao reportou 0.8.5. A compilação integrada segue pendente.
+
+Antes de liberar:
+1. IntegrationsScreen.kt linha 361 ainda declara BridgeAssetVersion 0.8.4.1. Ajuste para 0.8.5 e atualize ATUALIZAR_TERMUX.md conforme o relatório Muse. Diferencie versão instalada, exportada e ativa. Não exigir pareamento novo por projeto.
+2. Visual085ProviderPicker existe mas falta conectá-lo em MainActivity.NewTabDialog no lugar da lista horizontal. Preserve Outro site, validações e perfis.
+3. Ligue Visual085Envio ao CodexRunner. A disponibilidade precisa de aprovação manual anterior para o par, perfil autorizado, canal verificado, auth válida, schema e restrito confirmado, sem limite atingido. Só usar envioDiretoAtivo para estado, não como condição única de habilitação. Atualizar com troca de perfil/projeto. Permitir revogar mesmo se canal indisponível. Não exibir sucesso otimista. Corrigir texto fixo de prévia em codexFromChat. Mostrar destino antes do envio.
+4. O relatório Muse alerta para possível volta da concessão após erro de persistência da revogação e reinício. Corrija e teste falha de escrita + reinício. Se não garantir revogação, mantenha envio direto desativado e informe. Testar primeiro uso, troca, revogação, ponte antiga, anexos, duplo toque, reinício e nenhuma retransmissão. Atualizar testes de UI conforme comportamento.
+5. Rode testes Kotlin integrados, lint, assemble e verificações de assinatura e identidade do LEIA_PRIMEIRO. Os testes relatados pelo Claude foram feitos sem o Muse. Não marque VIS-02, histórico completo, grafo ou inativação em lote como concluídos. Não ampliar o escopo da rodada. Reporte testes físicos pendentes.

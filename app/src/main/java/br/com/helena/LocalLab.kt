@@ -110,11 +110,9 @@ internal class LocalLab(private val context: Context) {
         .put("started", System.currentTimeMillis()).put("state", "em execução")
         .put("totalCases", localLabCases.size).put("results", JSONArray())
 
-    fun availableMemory(): Long? {
+    fun memorySnapshot(): ActivityManager.MemoryInfo? {
         val manager = context.getSystemService(ActivityManager::class.java) ?: return null
-        return ActivityManager.MemoryInfo().also { manager.getMemoryInfo(it) }.let {
-            if (it.lowMemory) 0 else it.availMem
-        }
+        return ActivityManager.MemoryInfo().also { manager.getMemoryInfo(it) }
     }
 }
 

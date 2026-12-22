@@ -20,7 +20,7 @@ async function simulate(name,mime,bytes) {
     click() { throw Error('The file click should be captured'); }
   }
   const context = vm.createContext({
-    window, HTMLAnchorElement:Link, URL, performance:{now:()=>20}, crypto:{randomUUID:()=>String(fetches+1)},
+    window, AbortController, Blob, HTMLAnchorElement:Link, URL, performance:{now:()=>20}, crypto:{randomUUID:()=>String(fetches+1)},
     location:{origin:'https://chatgpt.com'}, document:{addEventListener:(_, fn)=>{click=fn;}},
     setTimeout:(fn,ms)=>timers.push([fn,ms]), fetch:async()=>{ fetches++; return new Response(bytes,{headers:{'content-type':mime}}); },
     FileReader:class { readAsDataURL(blob) { blob.arrayBuffer().then(b=>{

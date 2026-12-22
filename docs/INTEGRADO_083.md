@@ -1,0 +1,4 @@
+# 0.8.3 integrada · código 55
+A com tools/helena-bridge de C e codex/ de B. Asset refeito com README atualizado, sem testes ou fixture.js. A instalação no Android não atualiza a pasta privada do Termux. Em Integrações, exporte a ponte e atualize ~/helena-bridge antes de verificar o perfil.
+Gradle 8.10.2, JDK 21, SDK 35, -PhelenaPreview=true :app:testDebugUnitTest :app:assembleDebug :app:lintDebug. Certificado igual ao da 0.8.2. 407 testes passaram, 3 ignorados. Lint sem erros, 11 avisos.
+Node: 32 testes do adaptador, controlador e ponte passaram. O pos-merge.js original falhou no ambiente Linux com proxy e, em loopback direto, não reproduziu o HOME e prefixo privados exigidos pelo runtime Termux. NODE_USE_ENV_PROXY=0 node docs/083_C/merged-fixture.js passou com processos e runtime simulados de B. Sem Codex real, sem teste físico. Permanecem pendentes atualização, sessões, permissões, pareamento e execução real no A14.

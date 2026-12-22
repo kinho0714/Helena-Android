@@ -60,6 +60,7 @@ internal class HelenaOrchestrator(context: Context, private val chat: HelenaChat
         withContext(Dispatchers.IO) { store.save(task) }
         tasks = (tasks.filterNot { it.id == task.id } + task).sortedByDescending(DelegationTask::created)
         if (task.state == DelegationState.DONE) chat.deliverOfficeResults(task)
+        chat.skills.sync(task)
     }
 
     private suspend fun operate(block: suspend () -> Unit) {
@@ -81,24 +82,34 @@ internal class HelenaOrchestrator(context: Context, private val chat: HelenaChat
         }
     }
 
-    suspend fun add(request: String, projectId: String?, team: List<WorkerCandidate>, created: (String) -> Unit) = operate {
+    /**
+     * Cria o plano (nunca executa). [targetEmployeeId] vem do motor de ferramentas, que já resolveu o nome e
+     * conferiu permissões; sem ele, vale o pedido dirigido por texto ou a ordenação de [routesFor].
+     */
+    suspend fun add(request: String, projectId: String?, team: List<WorkerCandidate>, targetEmployeeId: String? = null,
+                    announce: Boolean = true, thread: String? = null, orchestrated: Boolean = false, created: (String) -> Unit) = operate {
         require(tasks.size < MaxDelegationTasks) { "O histórico atingiu o limite de 48 tarefas. Apague uma tarefa encerrada para continuar." }
-        val directed = directOfficeRequest(request)
-        val task = draftDelegation(directed?.task ?: request, projectId)
+        val directed = if (targetEmployeeId != null) null else directOfficeRequest(request)
+        // 0.8.2 · Etapa de um pedido orquestrado: exatamente uma etapa de texto (o texto da etapa anterior é dado e
+        // nunca é reinterpretado como pedido de imagem ou vídeo).
+        val task = if (orchestrated) orchestratedTask(request, projectId) else draftDelegation(directed?.task ?: request, projectId)
         val now = System.currentTimeMillis()
         val stages = task.stages.map { stage ->
             val eligible = routesFor(stage, team, now)
-            val route = if (directed != null) {
+            val route = if (targetEmployeeId != null) {
+                eligible.firstOrNull { it.employeeId == targetEmployeeId } ?: eligible.firstOrNull().takeIf { stage.kind != Deliverable.TEXT }
+            } else if (directed != null) {
                 eligible.filter { routeMatchesName(it, directed.target) }.let { matches ->
-                    matches.singleOrNull() ?: matches.singleOrNull { it.link.kind == OfficeKind.API &&
-                        it.link.target == Engine.entries.find { engine -> normalizedLabel(engine.title) == directed.target }?.name }
+                    matches.singleOrNull()
                 }
-            } else eligible.firstOrNull()
+            } else if(preferDevice(chat.mode,chat.localModels.enabled) && chat.localModels.enabled && eligible.size>1)
+                chat.selectLocalWorker(stage,eligible) ?: eligible.firstOrNull()
+            else eligible.firstOrNull()
             stage.copy(route = route)
         }
-        val plan = task.copy(stages = stages).event("Plano híbrido registrado.")
+        val plan = task.copy(stages = stages).event("Plano híbrido registrado.").let { if (orchestrated) it.event(OrchestratedTaskEvent) else it }
         persist(plan)
-        chat.recordOfficePlan(projectId, plan.id, request, stages.mapNotNull { it.route?.name }.distinct())
+        chat.recordOfficePlan(projectId, plan.id, request, stages.mapNotNull { it.route?.name }.distinct(), announce, thread)
         created(plan.id)
     }
 
@@ -268,11 +279,22 @@ internal class HelenaOrchestrator(context: Context, private val chat: HelenaChat
         }
     }
 
+    suspend fun prepareVideo(id:String,stageId:String,media:ImageVideoWorkflow) = operate {
+        val (task,stage)=accepting(id,stageId) ?: return@operate
+        val route=requireNotNull(stage.route)
+        require(stage.kind==Deliverable.VIDEO && route.link.kind==OfficeKind.WEB && task.approved)
+        val artifact=task.stages.single{it.id in stage.dependsOn && it.kind==Deliverable.IMAGE}.artifact ?: return@operate
+        val image=withContext(Dispatchers.IO){resolveDelegationArtifact(files,artifact)}
+        media.prepareTransfer(image,artifact,route.link.target,stage.instruction,route.employeeId)
+        require(media.error==null && media.job?.imageDigest==artifact.digest) {media.error ?: "Não foi possível preparar a imagem."}
+        persist(task.event("Imagem conferida e preparada. Continue no chat e confirme o resultado na tarefa.",stage.id))
+    }
+
     suspend fun useFlowFile(
         taskId: String, stageId: String, source: File, mime: String, digest: String, sourceImageDigest: String?
     ) = submitArtifact(taskId, stageId) { stage ->
             val task = checkNotNull(tasks.firstOrNull { it.id == taskId })
-            require(task.stages.filter { it.id in stage.dependsOn }.all { it.artifact?.digest == sourceImageDigest }) {
+            require(task.stages.filter { it.id in stage.dependsOn && it.kind==Deliverable.IMAGE }.all { it.artifact?.digest == sourceImageDigest }) {
                 "O fluxo de vídeo usou outra imagem. Selecione o resultado desta tarefa."
             }
             verifyTaskFile(source, mime, delegationFileLimit(mime), digest)
