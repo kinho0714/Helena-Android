@@ -1,0 +1,59 @@
+name: APK oficial sem assinatura
+
+on:
+  push:
+    branches:
+      - 'build/apk-087-fase1'
+  workflow_dispatch:
+    inputs:
+      reviewed_sha:
+        description: SHA completo do código revisado (ancestral do checkout)
+        required: true
+        default: 'a31ac5e9006fc54993c1d625cb5ecc01cc0f1fa9'
+      version_name:
+        description: VersionName esperado
+        required: true
+        default: '0.8.7'
+      version_code:
+        description: VersionCode esperado
+        required: true
+        default: '60'
+
+permissions:
+  contents: read
+
+jobs:
+  unsigned:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      REVIEWED_SHA: ${{ inputs.reviewed_sha || 'a31ac5e9006fc54993c1d625cb5ecc01cc0f1fa9' }}
+      VERSION_NAME: ${{ inputs.version_name || '0.8.7' }}
+      VERSION_CODE: ${{ inputs.version_code || '60' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '21.0.13+2'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.24.0'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+      - name: SDK fixado
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Testar, compilar e verificar o APK oficial sem assinatura
+        run: bash tools/build-unsigned-preview.sh "$REVIEWED_SHA" "$VERSION_NAME" "$VERSION_CODE"
+      # O APK permanece no runner efêmero. Só relatórios são transferidos.
+      - name: Evidências de testes e inspeção
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: laCreme-build-evidence-${{ env.VERSION_NAME }}-${{ env.VERSION_CODE }}
+          path: out/lacreme-unsigned/evidence/
+          if-no-files-found: warn
+          retention-days: 7
