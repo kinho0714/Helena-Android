@@ -8,7 +8,7 @@ A flag experimental permanece desligada em produção. A configuração Gradle o
 
 ## Compilação sem segredos
 
-Use um checkout limpo da branch build/apk-087-fase1, nunca o diretório com a chave do usuário. JDK 21, SDK plataforma 35, Build Tools 35.0.0, Gradle Wrapper 8.10.2, Node 22 (CI fixado em 22.24.0), Python 3 e Git. O workflow `.github/workflows/apk-unsigned.yml` dispara em push **somente** na branch desta entrega; inclui workflow_dispatch para uso futuro quando estiver disponível na branch padrão após revisão. Não é necessário expor credenciais, nem fazer merge para este build. A branch de compilação é separada da main e da candidata PR #2. Actions pinadas nos SHAs observados no CI já aprovado.
+Use um checkout limpo da branch build/apk-087-fase1, nunca o diretório com a chave do usuário. JDK 21, SDK plataforma 35, Build Tools 35.0.0, Gradle Wrapper 8.10.2, Node 22 (CI fixado em 22.24.0), Python 3 e Git. O workflow `.github/workflows/apk-unsigned.yml` dispara em push **somente** na branch desta entrega; inclui workflow_dispatch para uso futuro quando estiver disponível na branch padrão após revisão. Não é necessário expor credenciais, nem fazer merge para este build. O workflow atual transfere somente relatórios; o APK gerado no runner é efêmero e não fica disponível para download. Qualquer disponibilização temporária do APK sem assinatura em artefato de Actions depende de autorização explícita de Kinho para esse destino. Nunca disponibilizar a chave ou APK assinado dessa forma. A branch de compilação é separada da main e da candidata PR #2. Actions pinadas nos SHAs observados no CI já aprovado.
 
 ```sh
 git status --short
