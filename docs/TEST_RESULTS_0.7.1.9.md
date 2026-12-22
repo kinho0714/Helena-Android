@@ -14,12 +14,10 @@
 | Android Lint | 0 erros e 9 avisos |
 | Simulação JS | PNG, ZIP, APK e MP4 aprovados, com validação dos bytes, proteção contra repetição e nova tentativa. |
 
-**Certificado SHA-256**
-
+**Certificado SHA-256**  
 e59382c3877589d46703aafe129315b5ca160187ccd166cf6639d7219b6773bb
 
-**APK SHA-256**
-
+**APK SHA-256**  
 4507c1e62474922ef234ef0a9525935e32cb1f103b5b6ea8a255ddf93a70fa5b
 
 ## Compilação

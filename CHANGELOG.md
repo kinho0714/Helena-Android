@@ -1,3 +1,196 @@
+# 0.8.6 • Integração final R4
+
+- Recuperação de respostas Codex persistida no motor, com confirmação de tarefa, canal, perfil e conversa. Revisão posterior fica pausada. BUSY comprovado exige nova aprovação.
+- Organização da memória com prévia, bloqueios por fila e backup privado restaurável. Proteção de originais compartilhados.
+- Roteamento local e destino explícito da Helena. Ponte R3 incluída no APK, com atualização separada do serviço no Termux.
+- Consulte RELATORIO_086.md para testes e limitações. Validação física pendente.
+
+# 0.8.5 • Integração Claude e Muse
+
+Busca de provedores, cartões e revisão, envio direto opcional por sessão, ponte Termux 0.8.5, recuperação e proteção dos downloads. Ver INTEGRACAO_085.md e ATUALIZAR_TERMUX.md.
+
+# 0.8.4 • Integração visual, provedores e confiabilidade
+
+Seis telas revisadas, navegação interna restrita por origem e perfil, proteção de contexto e persistência de execuções. Atualizar também a ponte externa. Ver RELATORIO_INTEGRACAO_084.md, CORRECOES_084.md e TESTES_084.md.
+
+# 0.8.2 · Motor Central de Orquestração
+
+19/12/2026 · Android 54 · base 0.8.1 (53)
+
+- **Pedir trabalho pelo chat.** A Helena reconhece pedidos de várias etapas e monta um plano no chat. O cartão mostra cada etapa, quem executa, o que recebe e para onde vai o resultado. Botões: **Aprovar** (ou "Ativar e aprovar"), **Ajustar** e **Cancelar**. Uma aprovação cobre as etapas declaradas, sem reconfirmar a mesma coisa.
+- **Uma só fonte de verdade.** Cada orquestração é uma execução do motor de fluxos (`WorkflowRun`, origem Helena), com uma definição temporária que não entra na biblioteca. As etapas de funcionário são tarefas da mesma fila do Escritório, ligadas pelo ID. Não há segundo escritório nem segunda fila ([ORQUESTRACAO.md](docs/ORQUESTRACAO.md)).
+- **Exemplo 1 offline.** "Resuma este projeto, confira o que ficou pendente e me entregue um plano curto com a próxima ação" roda no aparelho, sem chave e sem modelo. Usa a nova skill `lacreme.plano_curto`, que separa Registrado de Sugestão, cita fontes e diz o que falta. Se as skills estiverem desativadas, a ativação é oferecida dentro do fluxo.
+- **Exemplo 2: redator → revisor.** Os nomes e papéis são resolvidos pela equipe (ambiguidade vira seleção). O revisor recebe o texto do redator sem copiar e colar, e a resposta volta uma vez na conversa de origem. A Helena avisa antes de começar se falta o revisor, se ele só existe como aba assistida ou se o funcionário pedido não pode atender. Nesse caso, oferece alternativas sem trocar em silêncio.
+- **Acompanhamento pelo chat.** "O que está rodando?", "O que falta de mim?", "Retome a revisão" e "Cancele a tarefa". Quando há mais de uma execução, a Helena pergunta qual. Cancelar não desfaz um envio e entrega o que já existe. Uma conversa nova não cancela nada. Os avisos de intervenção aparecem na conversa de origem.
+- **Robustez.** Até 8 etapas, sem ciclo, no máximo 3 tentativas por etapa. O estado é gravado antes e depois de cada efeito, e nada é reenviado depois de reabrir o app. A falha do revisor não refaz o redator. Correção: uma nova tentativa não lê mais a tarefa antiga que falhou.
+- **Sem mudanças visuais** além do cartão do plano. A identidade 0.8.1, o grafo, o gesto de histórico, a conversa nova, os dados, as abas, os modelos e a assinatura foram preservados.
+- Detalhes em [CANAIS_0.8.2.md](docs/CANAIS_0.8.2.md), [TEST_REPORT_0.8.2.md](docs/TEST_REPORT_0.8.2.md), [PENDENCIAS_0.8.2.md](docs/PENDENCIAS_0.8.2.md) e [CHECKLIST_A14_0.8.2.md](docs/CHECKLIST_A14_0.8.2.md).
+
+# 0.8.1 · Reforma visual
+
+18/12/2026 · Android 53 · base 0.8.0 (52)
+
+- **Identidade "Ameixa & Creme".** Nova paleta: lavanda como cor principal e creme para sugestões e custos. Novos componentes compartilhados: linha, grupo, título, ação principal, vazio, progresso, seletor, busca, detalhe e aviso. Os plurais "projeto(s)" viraram texto claro.
+- **Grafo global vivo.** O Segundo Cérebro abre o grafo em "Tudo", com núcleos reais por projeto e uma região "Sem conexões".
+  - Rótulos por nível de zoom, sem sobreposição.
+  - Busca com foco, lista acessível e tela cheia.
+  - Sugestões pontilhadas (nunca viram fato) e foco local com "Ver tudo".
+  - Layout fora da thread principal, com cache e sem simulação contínua.
+- **Helena na barra abre conversa nova** sem criar registros vazios. A restauração e as aberturas por ID ficam iguais.
+- **Histórico por gesto:** arrastar da esquerda para a direita abre a gaveta, que segue o dedo. A gaveta perdeu os quatro destinos e ganhou espaço, busca, grupos por data e outros espaços.
+- **Telas reorganizadas:**
+  - Mais (listas por tarefa) e Configurações (só preferências);
+  - Hoje (linha compacta de destino, próxima ação no topo sem pendências);
+  - Abas (conta e domínio, seletor pelo contador);
+  - Segundo Cérebro (Biblioteca, Grafo, Revisão, Organização, Histórico) e Revisão vazia ("Tudo revisado");
+  - Inteligência (quem responde, custos, no aparelho);
+  - Backup em página própria;
+  - Atividade (um título, limpeza no menu);
+  - Genesis (importar e restaurar separados);
+  - Fluxos (linha do tempo);
+  - "Escritório" virou "Equipe".
+- Mapa de destinos, cobertura, limites e cenários físicos: docs/REFORMA_VISUAL_0.8.1.md, docs/PENDENCIAS_0.8.1.md e docs/CHECKLIST_A14_0.8.1.md. Os testes físicos acumulados seguem PENDENTES.
+
+# 0.8.0 · Personal OS
+
+18/12/2026 · Android 52 · base 0.7.9 (51)
+
+- **Hoje.** Novo destino na barra inferior (Helena · Hoje · Abas · Mais), no menu lateral e no menu da Helena. Escopo do projeto ativo ou **Geral · todos** (com a origem de cada item, sem misturar conteúdo). Cartão com o espaço, a conversa e o executor que recebem a próxima mensagem. Primeiro o que exige você (conferência, aprovação, envio manual, proposta da CLI, falha, interrupção, sugestão), depois o que anda sozinho, resultados recentes, conversas e a próxima ação registrada. Vazio explica como começar. Guia em docs/PERSONAL_OS.md.
+- **Um ID por trabalho.** Cada item abre o registro real no ponto de retomada: fluxo (Workspace → Fluxos), tarefa (Tarefas), skill (diálogo da execução), proposta da CLI (Integrações), sugestão (só a prévia) ou conversa. Um fluxo que espera uma tarefa aparece uma vez e herda o que a tarefa pede. Nenhum executor novo; nada é aprovado, enviado ou iniciado a partir de Hoje.
+- **Perguntas de continuidade.** “Onde parei?”, “O que precisa de mim?” e “Qual é o próximo passo?” (com ou sem “em Aurora”) respondidas no aparelho, sem API, com fontes clicáveis, “Registrado em X” separado de “Sugestão (regra da laCreme, não é registro)”. Nome exato vence (Aurora ≠ Aurora II); ambiguidade pede o espaço e responde de novo com ele; espaço inexistente ou sem registros: nada é inventado.
+- **Troca de espaço explícita.** Abrir algo de outro projeto troca o espaço ou diz por que não pode (Helena respondendo, importação). Registro que sumiu é explicado, com outros destinos.
+- **Agendamento.** Ocorrência perdida com o app fechado vira uma única sugestão com o atraso real; a nova substitui a antiga sem acumular. Verificação só com o app visível; ao voltar, retornos e horários são reconciliados uma vez. Sem WorkManager, sem notificação nova, nada em segundo plano.
+- **Auditoria** (docs/AUDITORIA_0.8.0.md): motores de fluxo carregados na abertura (antes só ao abrir o Workspace), laço de horários fora do segundo plano, troca de projeto silenciosa, ocorrência perdida, conversas sem horário, carga dupla de skills e sincronização em dobro.
+- Backup continua versão 5. Sem mudança em assinatura, pacote, perfis Web, sessões, downloads, abas, mídia, modelos ARM64/LFM3, Terminal, MCP ou CLI. Consulte docs/PENDENCIAS_0.8.0.md, docs/TEST_REPORT_0.8.0.md e docs/CHECKLIST_A14_0.8.0.md.
+
+# 0.7.9 · Advanced Agent Integration, CLI e MCP
+
+18/12/2026 · Android 51 · base 0.7.8 (50)
+
+- **Central de integrações por Workspace.** Novo botão **Integrações** no Workspace e linha no Resumo. Executores do escritório (local, API autorizada, aba assistida) e servidores MCP lado a lado, com origem, capacidades, disponibilidade, última verificação, dados autorizados e destino. Testar, ativar por projeto, revogar e remover sem apagar resultados. "Configurado" nunca conta como pronto: só depois de um teste real. Nada ativado por padrão. Guia em docs/AGENTES.md.
+- **Helena sugere quem executa** com o motivo, por regra de palavras-chave (dito na tela: não é decisão do modelo). Você troca o executor antes de montar o fluxo.
+- **Cliente MCP real** (Streamable HTTP, revisão 2025-11-25; aceita 2025-06-18 e 2025-03-26): `initialize`, `notifications/initialized`, `tools/list` paginado, `tools/call`, sessão, JSON e SSE, tempo limite, cancelamento, `ping`, `DELETE`. Só HTTPS (HTTP só para 127.0.0.1), sem redirecionamento, token cifrado no Keystore. Esquemas fora do subconjunto suportado são bloqueados com explicação. Erro da ferramenta nunca é sucesso. Compatibilidade e limites em docs/MCP.md.
+- **Etapa MCP nos fluxos** com entrada mapeada, saídas tipadas referenciáveis (ex.: `palavras`), aprovação do JSON exato e do destino em cada chamada. Mudar projeto, ferramenta, contrato, destino, conteúdo ou permissão invalida a aprovação. ID da chamada gravado antes do envio; envio incerto vai para conferência, nunca é reenviado sozinho. 429, 503, rede, tempo, protocolo e erro da ferramenta distinguidos.
+- **Fluxos: condição, dois ramos com junção e horário.** Condição sobre estado ou campo tipado (etapa pulada com motivo). Ramos A/B locais com junção, inferência serializada, retomada por ramo (repete só o que falhou) e pausa térmica parando os dois. Agendamento diário que cria uma sugestão deduplicada e mostra o atraso do Android. Ciclos bloqueados. Fluxos lineares inalterados. Modelo novo *Revisão em dois ramos*.
+- **CLI pareada opcional** (`tools/lacreme-cli.js`, Termux ou PC sem root): canal só em 127.0.0.1, ligado por você e desligado após 15 min, código de uso único (5 min, 5 tentativas) por projeto, token fora do histórico do shell e com permissão 600, recusa navegador e Host estranho. Comandos `ajuda`, `agentes`, `ferramentas`, `propor`, `status`. Toda proposta espera Aprovar/Recusar no Android. Guia em docs/CLI.md.
+- **Demonstração**: servidor MCP de contagem de palavras dentro do app e em `tools/mcp-demo-server.js`, com o roteiro Aurora/Nebulosa → Aurora II/Canela em tools/README.md.
+- **Terminal**: `agentes`, `ferramentas` e `sugerir "pedido"` (somente leitura, mesma autorização por sessão). docs/TERMINAL.md.
+- **Segurança**: integrações, tokens e pareamentos fora do backup; restaurar v5 ou anterior não reativa nada. `network_security_config.xml` mantém produção só com HTTPS e autoridades do sistema.
+- Backup continua versão 5. Sem mudança em assinatura, perfis Web, sessões, modelos ARM64/LFM3, downloads, abas, mídia ou runtime nativo. Consulte docs/PENDENCIAS_0.7.9.md, docs/TEST_REPORT_0.7.9.md e docs/CHECKLIST_A14_0.7.9.md.
+
+# 0.7.8 · Intelligent Workflows
+
+17/12/2026 · Android 50 · base 0.7.7 (49)
+
+- **Fluxos por Workspace.** Novo botão **Fluxos** no Workspace e linha no Resumo. Sequências lineares de 1 a 8 skills existentes, salvas por projeto, com revisão, cópia estável por execução e resultado final na conversa de origem. Guia em docs/WORKFLOWS.md.
+- **Dois modelos prontos.** *Preparar atualização do projeto* (resumo local → pendências locais → briefing aprovado e enviado manualmente ao zEric, 3/3) e *Revisão offline do projeto* (2 etapas no aparelho, saída consolidada). Ambos usam o mesmo mecanismo dos fluxos criados por você.
+- **Editor em português.** Criar, duplicar, editar, ordenar, remover etapa, salvar, desativar. Executor por etapa, entradas de texto e mapeamento de saídas anteriores para entradas `(dados)`, uso de cada saída visível, validação de ciclos, etapas futuras, outro projeto, versões, entradas obrigatórias e incompatibilidades com explicação. Ativação de skill só por escolha explícita.
+- **Aprovação de envio.** A etapa que sai do aparelho para e mostra projeto, destino, executor, autorizações, trechos (com opção de retirar) e o texto exato. Pedido editável. Sem aprovação, nada sai. Trechos com memória ficam travados sem o consentimento da conversa.
+- **Execução segura.** ID reservado e gravado antes de cada efeito, reconciliação ao reabrir, conferência humana quando o envio é incerto, toque duplo e eventos repetidos sem duplicar, pausa entre etapas, repetir só a etapa com falha, entradas alteradas invalidam dependentes, cancelamento explica o que já saiu, retorno tardio registrado sem retomar. 503, 429, rede e pausa térmica nomeados, espera respeitada e nenhum provedor trocado sozinho.
+- **Gatilho por evento.** Conclusão de tarefa no mesmo projeto vira sugestão pendente (nunca início), deduplicada, sem autodisparo, desligada após restaurar.
+- **Integração.** Helena sugere fluxos no chat e abre a prévia; menu + → Executar fluxo. Terminal: `fluxos`, `fluxo iniciar|status|retomar|cancelar ID` com a autorização da sessão. Execuções de fluxo aparecem em Tarefas e Resultados; as execuções de skill continuam únicas em Skills.
+- **Skills.** Entradas `(dados)` (até 3.000 caracteres, delimitadas e marcadas como dados), briefing do zEric 1.1.0 com seções separadas para registrado e sugestões, tipo de falha e horário de nova tentativa nas execuções.
+- **Backup versão 5** com as definições de fluxos (só quando existem; sem fluxos continua v4). Lê 1 a 5. Restaurar não cria nem retoma execuções e desliga gatilhos.
+- Sem mudança em assinatura, perfis Web, sessões, modelos ARM64, downloads, abas, mídia, grafo ou runtime nativo. Consulte docs/PENDENCIAS_0.7.8.md, docs/TEST_REPORT_0.7.8.md e docs/CHECKLIST_A14_0.7.8.md.
+
+# 0.7.7 · Terminal
+
+17/12/2026 · Android 49 · base 0.7.6 (48)
+
+- **Terminal do projeto.** Novo botão **Terminal** no Workspace. Comandos internos em português: `ajuda`, `projeto`, `arquivos`, `memoria "termo"`, `skills`, `executar ID`, `tarefas`, `resultados`, `status ID`, `cancelar ID`, `limpar` e `historico`. Lista fechada e tipada. Nenhum texto chega a shell, processos, scripts, WebView ou interpretadores. Gramática, erros e limites em docs/TERMINAL.md.
+- **Escopo e autorização.** Cartão de escopo no primeiro acesso a cada projeto. Autorização por projeto e por sessão, revogável no menu. Trocar de espaço não herda autorização, texto, saída nem histórico. Projeto removido bloqueia leitura e execução.
+- **Execução única.** `executar` usa o SkillRunner existente: prévia obrigatória, mesmo ID em Terminal, Skills, Tarefas e Resultados. Toque duplo e Enter repetido não duplicam. Retornos tardios ficam só no projeto de origem. Após o encerramento do processo, a execução volta com o estado real ou como interrompida, sem reenvio.
+- **Confirmação revalidada (também na aba Skills).** Antes de executar, a laCreme confere de novo projeto, versão e ativação da skill, o consentimento de API da conversa de origem e se os dados lidos mudaram desde a prévia. Prévia desatualizada é descartada sem executar.
+- **zEric em duas conversas.** O registro da Helena volta para a conversa que originou a execução, e não para a conversa ativa no momento do retorno. Tarefas de outro projeto sem conversa "original" não se perdem mais.
+- **Sincronização global.** Execuções aguardando o escritório concluem mesmo com o Workspace fechado.
+- **Histórico por projeto** (até 40 comandos, sem credenciais), recuperação sem executar, **Apagar histórico** separado de `limpar`. Saída limitada a 6.000 caracteres por comando e 160 linhas.
+- **Interface.** Tela escura em roxo da identidade laCreme, saída selecionável, exemplos que só preenchem o campo, prévia em cartão, resultado em Markdown, ações acima do teclado, alvos de 48 dp e leitura dinâmica para TalkBack.
+- Backup versão 4 sem alteração. Sem mudança em assinatura, perfis Web, sessões, modelos, downloads, grafo ou runtime nativo. Consulte docs/PENDENCIAS_0.7.7.md, docs/TEST_REPORT_0.7.7.md e docs/CHECKLIST_A14_0.7.7.md.
+
+# 0.7.6 · Skills Engine
+
+17/12/2026 · Android 48 · base 0.7.5 (47)
+
+- **Skills Engine.** Biblioteca na aba Skills do Workspace e no chat (menu + → Executar skill). Criar, editar, duplicar, importar e exportar `SKILL.md`, ativar ou desativar por projeto com aprovação das capacidades. Prévia obrigatória com projeto, dados, executor e destino. Execuções com ID, versão, origem, estado e resultado. Cancelar, falhar e tentar de novo sem reenvio automático. Formato em docs/SKILLS.md e exemplo em docs/skills/exemplo/SKILL.md.
+- **Três skills nativas:** Resumir projeto (no aparelho, sem API), Revisar pendências (registrado × sugestões) e Preparar briefing para zEric (contexto autorizado, plano, aprovação, envio manual na aba vinculada e retorno 1/1).
+- **Segurança.** Conteúdo importado é dado sem privilégios. Scripts, shell, plugins, MCP e `allowed-tools` são ignorados e informados. Autoaprovação, credenciais e pedidos para ampliar permissões são recusados. Envio externo desligado por padrão. Acesso restrito ao projeto de origem.
+- **Backup versão 4.** Inclui resumo, próxima ação e vínculos dos espaços (space-links-v1) e a configuração de skills por projeto. Aceita backups 1 a 4. Não sobrescreve dados novos nem restaura `envio.externo` automaticamente.
+- **074-04.** O escritório e o chat contam os funcionários prontos com o mesmo critério: autorização de API e tarefas em andamento.
+- **074-05/06.** Linha de pausa separada por tipo (térmica, memória, provedor). O 503 e o 429 mostram a causa e o horário de retomada, inclusive na pausa local seguinte, sem trocar de provedor.
+- Sem alterações em perfis Web, sessões, modelos, abas, downloads ou runtime nativo. Consulte docs/PENDENCIAS_0.7.6.md, docs/TEST_REPORT_0.7.6.md e docs/CHECKLIST_A14_0.7.6.md.
+
+# 0.7.5 · Workspace
+
+16/12/2026 · Android 47 · base 0.7.4 (46)
+
+- Área de trabalho por projeto com criação, retomada, resumo, próxima ação, conversas, documentos, conhecimentos aprovados, tarefas e resultados. Vínculos por identificador. A conversa geral continua disponível.
+- A seleção do Markdown ocorre depois de liberar a trava de importação. A conversa guarda seu próprio consentimento para referências externas. A fila de tarefas e a busca local usam o identificador do espaço.
+- Revisão com lote, parte e origem. Registro local por documento e analisador. Tratamento distinto de 503 e 429, consulta offline e proteção contra reenvio ambíguo.
+- Perguntas sobre versões exigem fonte específica. O executor apresenta o resultado da ferramenta no aparelho e evita o envio de volta ao modelo. O escritório usa um critério comum de prontidão para texto.
+- Modelo Genesis distribuído com perfil neutro e reconhecimento dos hashes anteriores. Sem alterações nos perfis Web, armazenamento de chaves, downloads ou runtime nativo.
+
+Consulte docs/PENDENCIAS_0.7.5.md, docs/TEST_REPORT_0.7.5.md e docs/CHECKLIST_A14_0.7.5.md. Os registros abaixo pertencem às entregas anteriores.
+
+# laCreme 0.7.4 · Helena supervisora
+
+16 de dezembro de 2026 · Android 46 · atualização da 45. Mesmo `applicationId` e mesmos armazenamentos. Compilada e testada neste ambiente (207 testes, 0 falhas; lint sem erros). O APK entregue está assinado com a chave de **depuração**, porque a keystore definitiva não estava disponível: veja `docs/TEST_REPORT_0.7.4.md`.
+
+- **Motor de ferramentas da Helena** (`HelenaTools.kt`, `ToolRuntime.kt`). Registro único com 10 ferramentas: `equipe.listar`, `equipe.capacidades`, `abas.listar`, `tarefa.planejar`, `tarefa.delegar`, `tarefa.resultado`, `atividades.listar`, `memoria.consultar`, `memoria.propor` e `memoria.reorganizar`. Cada uma tem parâmetros, permissão e ambiente. O motor não depende do modelo: as frases do usuário são resolvidas no aparelho, e Gemini ou outra API podem pedir uma ferramenta em JSON (`{"ferramenta":…}`). A chamada é validada, executada e devolvida ao modelo numa segunda chamada. As respostas mostram o rótulo "Ferramenta · …" quando houve execução real.
+- **Delegação corrigida.** "Peça para o zEric escrever…" agora encontra o funcionário pelo nome, pela aba ou pelo provedor, sem exigir dois-pontos, e cria a tarefa já atribuída a ele. Funcionários de aba web continuam em **fluxo assistido**, por respeito aos termos dos serviços: a etapa mostra "Copiar pedido e abrir aba" (copia e abre a aba certa com um toque) e depois "Colar resposta". A Helena diz isso explicitamente e não afirma ter enviado nada.
+- **Perguntas de estado em linguagem natural:** "quais funcionários estão disponíveis?", "o que o zEric pode fazer?", "quais abas estão abertas?", "o que está rodando agora?", "mostre o resultado da tarefa".
+- **Recuperação de memória unificada** (`recallMemory`). Considera título, corpo, aliases, projeto, relações e raridade dos termos. Exige cobertura mínima e números presentes: "Projeto Abacaxi Lunar 987654" responde "Não encontrei registros na memória sobre…", sem falso positivo. As fontes aparecem como chips com nome legível e abrem o conhecimento no Segundo Cérebro. O status é indicado como fato aprovado, hipótese, proposta, desatualizado ou substituído.
+- **Relações do Segundo Cérebro.** "Sugerir relações" (no cartão "Organização" ou pela frase "reorganize a memória") analisa os conhecimentos existentes sem reimportar e propõe relações com evidência (mesma seção, citação explícita, mesma origem). As propostas vão para a revisão, com aprovação individual ou em lote. Pares já ligados, descartados ou pendentes não se repetem. O cartão mostra órfãos e possíveis duplicatas, que **não** são mescladas automaticamente.
+- **Decisões e contradições.** "Memorize que…" ou "Registre a decisão:…" extrai só o conhecimento, sem as instruções. A proposta fica vinculada às entidades citadas e ao projeto ativo, e não mais em "Geral". Uma decisão que contradiz outra aprovada (tecnologia, data ou valor) gera uma proposta de divergência, inclusive em conversa nova. Ao aprovar, a decisão anterior é preservada e ligada pela relação "substitui".
+- **Interface (design 0.7.3 mantido).** O teclado fecha ao enviar e ao rolar. A área de mídia some enquanto se digita. "Detalhes da tarefa" só aparece com tarefa ativa. Chips mostram a atividade real dos funcionários ("trabalhando", "aguardando você", "pausa por limite"). O Markdown passa a renderizar tabelas.
+- **Estabilidade.** O wake lock é renovado a cada 50 min enquanto houver atividade (antes expirava aos 60 min). Uma atividade em execução sem progresso há 4 min recebe o aviso "Sem progresso há N min", na Central e na ferramenta `atividades.listar`.
+- **Helena Skills.** O registro de ferramentas aceita Skills com nome, descrição, entradas, saídas, permissões e ambiente. Há três Skills reservadas, indisponíveis e sem motor implementado.
+- Sem migração destrutiva. Os campos novos (`links` das propostas e `sources` das mensagens) são opcionais, e os dados da 0.7.3 são lidos sem conversão, com teste.
+
+# laCreme 0.7.3 · Helena resiliente e nova navegação
+
+16 de dezembro de 2026 · Android 45 · atualização da 44. Mesmo pacote e mesma assinatura. Não compilada neste ambiente: veja `docs/TEST_REPORT_0.7.3.md`.
+
+- **Alternativas autorizadas no chat.** Se a API principal atingir o limite, ficar indisponível ou recusar o modelo, a Helena oferece outra API gratuita autorizada ou a Helena Local. Com "Trocar automaticamente entre APIs gratuitas" ligado, a troca acontece sozinha e com aviso, só quando o provedor não chegou a receber o pedido. Rede e tempo esgotado ficam com o usuário.
+- **Memória nas conversas.** A recuperação considera título e corpo, palavras inteiras e flexões, ignora palavras vazias, prioriza o projeto ativo e mostra natureza e origem. O envio de memória aprovada às APIs exige uma opção própria, desligada por padrão. A linha "Memória consultada" informa o que foi usado.
+- **Modelo local.** Um tempo esgotado com texto gerado vira resposta parcial com "Continuar". As mensagens diferenciam cancelamento, tempo antes da resposta e tempo durante a resposta. O contexto Genesis e a memória encolhem no modo econômico e sob aquecimento, e as threads caem para 2 no nível térmico 2. O diagnóstico registra o tamanho do pedido.
+- **Atividades e laboratório.** Registros "em execução" sem tarefa ativa deixam de bloquear novos benchmarks. O tempo de espera do serviço em segundo plano tem mensagem própria e prazo de 15 s. A conferência SHA-256 do GGUF mostra progresso, o bloqueio informa qual atividade ocupa o processamento e timeouts aparecem como "Tempo esgotado" na comparação.
+- **Navegação nova.** Barra inferior com Helena, Abas e Mais. Gaveta com conversas, nova conversa, busca e configurações. Central "Mais" com todas as áreas e números reais. Configurações agrupadas com busca. Cabeçalho único com motor e indicador de atividades. Saudação com sugestões reais. "+" contextual, com Imagem → Vídeo só quando pertinente. Paleta escura em camadas com lavanda e monograma LC.
+- **Testabilidade.** Regras puras separadas em `BrainAnalysisRules.kt`, `OfficeRouting.kt` e `HelenaResilience.kt`. Novo `HelenaResilienceTest` com 13 casos. Harness JVM em `tools/jvm-harness`.
+- Sem migração destrutiva. Sessões, cookies, contas, chaves, conversas, arquivos, modelos e memória usam os mesmos armazenamentos. Pendências em `docs/PENDENCIAS_0.7.3.md`.
+
+# laCreme 0.7.2 · Inteligência Central e Orquestração
+
+15 de dezembro de 2026 · Android 44 · atualização da 43.
+
+- Chat com escolha de motor, consulta offline, controle de contexto e nova tentativa após erro local. Seleção de módulos Genesis por tarefa.
+- Planejamento pelo chat e seleção local entre funcionários elegíveis. Resumo das etapas. A aprovação e as ações manuais continuam necessárias.
+- Segundo Cérebro com classificação ampliada de estado, intenção e referências, caminho da seção, revisão por grupos, filtros e reanálise com preservação de edições pendentes.
+- Modo econômico, diagnóstico de recursos, retomada de benchmarks, tratamento de falhas de rede e encerramento de registros interrompidos.
+- Transferência assistida de imagem com verificação de integridade e de vínculo, entrada manual e verificação mais estrita do envio no navegador.
+- Atalhos recolhidos durante digitação e rolagem para controles de mídia. Sem migração destrutiva ou mudança de perfis. Validação física pendente.
+
+# laCreme 0.7.1.12 · Helena Genesis
+
+15 de dezembro de 2026 · Android 43 · atualização da 42.
+
+- Nova área em Inteligência da Helena. Pacote inicial 1.0, importação de ZIP e Markdown individual, validação, histórico por conteúdo, edição, comparação, restauração, aprovação e controle de envio a APIs por módulo.
+- Composição de instruções por tarefa com prévia local e de API. O envio remoto exige liberação individual. As ferramentas existentes conservam autorização e validação próprias.
+- Importação com natureza, destino, finalidade e escolha de analisador. A opção de arquivar guarda somente a fonte. Os documentos novos deixam de gerar conhecimentos de seção automaticamente. As seções antigas permanecem.
+- Categoria Ferramenta, criação manual de documentos, agrupamento, fontes, edição de sugestões e revisão em lote com confirmação. Vínculos aprovados têm histórico próprio.
+- Metadados opcionais em propostas e orientações locais de análise. Sem renomear o armazenamento existente, apagar sessões ou alterar o Runtime. O pacote pessoal não inclui modelos nem chave de assinatura.
+- Validação no aparelho e pendências para Helena Core descritas no checklist e roadmap. A versão 0.7.2 não foi iniciada.
+
+# laCreme 0.7.1.11 · Functional Stabilization
+
+Versão Android 42, variante debug com helenaPreview=true e configuração de assinatura permanente. Base 0.7.1.10, código 41. Candidata à validação no Galaxy A14.
+
+- Escritório, edição de funcionários e tarefas compartilham a área útil da janela principal. Rodapés e formulário de delegação permitem rolagem.
+- A frase “na aba gpt zeric me gere uma imagem” aciona o pedido de descrição e deixa o comando no campo para completar. A busca considera também o nome do funcionário Web, identificadores e a ordem das palavras. Um destino ambíguo exige intervenção. O fluxo individual valida a aba e a permissão de arquivos antes de iniciar.
+- Pedidos explícitos de texto em aba com verbos suportados abrem o plano para revisão. A escolha dirigida deixou de desempatar em favor da API. Verificação de sessão nas abas já abertas ao entrar na equipe, com estados separados para verificação inconclusiva e ausente.
+- Memória reconhece campos Markdown em negrito. Evidências conservam o trecho original mesmo quando a resposta omite a ênfase. Partes rejeitadas ficam pendentes e o progresso prossegue. A revisão continua obrigatória.
+- Laboratório registra RAM disponível, sinal de pouca memória, limite do sistema, nível térmico e caso interrompido na pausa de proteção. Falhas de carregamento ficam fora do total de casos concluídos. Uma reserva atômica protege a entrada no runtime.
+- Conversas permitem pesquisa sem acentos. A Central preserva falhas retomáveis inclusive na rotação automática do histórico. Para remover uma falha recuperável, cancele a operação antes.
+- Sem migração destrutiva, troca de inteligência principal, alteração da rotina de OTP ou mudança de logotipo. Helena Core continua planejado.
 # laCreme 0.7.1.10 — Functional Consolidation
 
 - **Navegação**. Os painéis de funcionários, delegação e conversas aplicam as áreas seguras e os ajustes do teclado do Android. Os botões de ação acompanham o espaço disponível.

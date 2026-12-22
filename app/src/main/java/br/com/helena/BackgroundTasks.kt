@@ -66,13 +66,22 @@ internal class BackgroundTasks private constructor(private val app: Context) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val records get() = state.values.sortedByDescending(WorkRecord::updated)
     fun record(id: String) = state[id]
-    fun running(kind: WorkKind) = records.filter { it.kind == kind && it.status == WorkStatus.RUNNING }
-    fun isRunning(id: String) = state[id]?.status == WorkStatus.RUNNING
+    // Só conta como em execução quando há um job ativo; registros órfãos não bloqueiam novas tarefas.
+    fun running(kind: WorkKind) = records.filter { it.kind == kind && it.status == WorkStatus.RUNNING && it.id in active }
+    fun isRunning(id: String) = state[id]?.status == WorkStatus.RUNNING && id in active
+
+    /** Converte em pausa qualquer registro "em execução" sem job ativo (processo reaproveitado ou falha interna). */
+    fun reconcile() {
+        val orphans = orphanedRecords(state.values.toList(), active.keys)
+        if (orphans.isEmpty()) return
+        orphans.forEach { state[it.id] = it.copy(status = WorkStatus.PAUSED, detail = OrphanDetail, updated = System.currentTimeMillis()) }
+        save()
+    }
 
     init {
         runCatching {
             val values = JSONArray(prefs.getString("items", "[]"))
-            repeat(values.length().coerceAtMost(80)) {
+            repeat(values.length()) {
                 val row = WorkRecord.decode(values.getJSONObject(it))
                 state[row.id] = row
             }
@@ -80,11 +89,12 @@ internal class BackgroundTasks private constructor(private val app: Context) {
     }
 
     private fun save() {
-        records.filter { it.status != WorkStatus.RUNNING }.drop(60).forEach { state.remove(it.id) }
+        records.filter { workHistoryRemovable(it.status) }.drop(60).forEach { state.remove(it.id) }
         prefs.edit().putString("items", JSONArray(records.map(WorkRecord::encode)).toString()).apply()
     }
 
     fun start(id: String, title: String, kind: WorkKind, block: suspend (WorkProgress) -> WorkOutcome): Job? {
+        reconcile()
         if (id in active || (kind == WorkKind.COMPUTE && running(kind).isNotEmpty())) return null
         val serviceClass = if (kind == WorkKind.TRANSFER) TransferWorkService::class.java else ComputeWorkService::class.java
         val old = state[id]
@@ -102,9 +112,19 @@ internal class BackgroundTasks private constructor(private val app: Context) {
             return null
         }
         val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            var serviceReady = false
             val result = try {
-                withTimeout(8000) { ready.await() }
+                withTimeout(ServiceWaitMs) { ready.await() }
+                serviceReady = true
                 block(WorkProgress(this@BackgroundTasks, id))
+            } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
+                // Prazo esgotado não é pausa pedida pelo usuário: diferencia serviço não liberado de tempo interno.
+                val requested = requestedStops.remove(id)
+                when {
+                    requested != null -> WorkOutcome(requested, if (requested == WorkStatus.CANCELLED) "Cancelada" else "Pausada. O que foi salvo pode ser retomado.")
+                    !serviceReady -> WorkOutcome(WorkStatus.PAUSED, ServiceWaitDetail)
+                    else -> WorkOutcome(WorkStatus.FAILED, "Uma etapa excedeu o tempo máximo. O que foi salvo pode ser retomado.")
+                }
             } catch (cancelled: CancellationException) {
                 val status = requestedStops.remove(id) ?: WorkStatus.PAUSED
                 WorkOutcome(status, if (status == WorkStatus.CANCELLED) "Cancelada" else "Pausada. O que foi salvo pode ser retomado.")
@@ -264,7 +284,10 @@ abstract class LaCremeWorkService : Service() {
         }
         if (wake?.isHeld != true) {
             wake = getSystemService(PowerManager::class.java)?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "laCreme:visible-work")
-            wake?.acquire(60 * 60 * 1000L)
+                ?.apply { setReferenceCounted(false) }
+            wake?.acquire(WakeLockMs)
+            renewer.removeCallbacksAndMessages(null)
+            renewer.postDelayed(::renewWake, WakeRenewMs)
         }
         tasks.attached(kind)
         if (intent?.action in setOf("pause", "cancel")) intent?.getStringExtra("id")?.let {
@@ -277,16 +300,49 @@ abstract class LaCremeWorkService : Service() {
         tasks.stopKind(kind)
         stopSelf(startId)
     }
+    // Execuções longas, como benchmarks em sequência, passavam dos 60 min do wake lock e o aparelho dormia.
+    private val renewer = android.os.Handler(android.os.Looper.getMainLooper())
+    private fun renewWake() {
+        val lock = wake ?: return
+        if (!wakeShouldRenew(tasks.running(kind).size)) return
+        lock.acquire(WakeLockMs)
+        renewer.postDelayed(::renewWake, WakeRenewMs)
+    }
     override fun onDestroy() {
+        renewer.removeCallbacksAndMessages(null)
         tasks.detached(kind)
         wake?.takeIf { it.isHeld }?.release()
         super.onDestroy()
     }
 }
 
+internal const val WakeLockMs = 60 * 60 * 1000L
+internal const val WakeRenewMs = 50 * 60 * 1000L
+internal fun wakeShouldRenew(runningInKind: Int) = runningInKind > 0
+
 class TransferWorkService : LaCremeWorkService() { internal override val kind = WorkKind.TRANSFER }
 class ComputeWorkService : LaCremeWorkService() { internal override val kind = WorkKind.COMPUTE }
 
 
 internal fun workHistoryRemovable(status: WorkStatus) =
-    status in setOf(WorkStatus.DONE, WorkStatus.FAILED, WorkStatus.CANCELLED)
+    status in setOf(WorkStatus.DONE, WorkStatus.CANCELLED)
+
+// Espera pelo serviço em primeiro plano. Em aparelhos de entrada, o Android pode levar mais de 8 s sob carga.
+internal const val ServiceWaitMs = 15_000L
+internal const val ServiceWaitDetail = "O Android não liberou a execução em segundo plano a tempo. Toque em Retomar com a laCreme aberta."
+internal const val OrphanDetail = "Execução sem atividade ativa. Confira o resultado salvo e retome."
+
+// Uma etapa local tem prazo nativo de 90 s; sem nenhum progresso por 4 min, a atividade provavelmente travou.
+internal const val StallMs = 4 * 60 * 1000L
+
+/** Aviso para atividade em execução sem progresso recente, ou null. */
+internal fun stalledNotice(record: WorkRecord, now: Long): String? {
+    if (record.status != WorkStatus.RUNNING) return null
+    val idle = now - record.updated
+    if (idle < StallMs) return null
+    return "Sem progresso há ${idle / 60_000} min. Pause e retome; o que já foi salvo é mantido."
+}
+
+/** Registros marcados como em execução sem job correspondente. */
+internal fun orphanedRecords(records: List<WorkRecord>, activeIds: Set<String>): List<WorkRecord> =
+    records.filter { it.status == WorkStatus.RUNNING && it.id !in activeIds }

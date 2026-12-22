@@ -52,15 +52,19 @@ internal fun BrainGraph.attachBrainDocument(doc: BrainDocument, projectId: Strin
 }
 
 internal fun BrainGraph.addBrainDocument(
-    original: BrainMarkdown, name: String, legacyId: String?, projectId: String?, now: Long
+    original: BrainMarkdown, name: String, legacyId: String?, projectId: String?, now: Long, extract:Boolean = true,
+    generation: Int = 0
 ): BrainGraph {
     val existing = documents.find { it.contentHash == original.contentHash }
     if (existing != null) return attachBrainDocument(existing, projectId, now).validated()
-    val id = brainDocumentId(original.contentHash)
+    val id = brainDocumentId(original.contentHash, generation)
+    if (isDiscarded(id)) return this // Never revive a discarded document by reimporting it.
     val fileName = name.filterNot(Char::isISOControl).take(160).ifBlank { "Documento.md" }
-    val sections = brainSections(original.text).take(8)
-    val title = (sections.firstOrNull()?.heading ?: fileName.substringBeforeLast('.')).ifBlank { fileName }.take(140)
-    val document = BrainDocument(id, fileName, original.digest, original.contentHash, legacyId, now)
+    val sections = if(extract) brainSections(original.text).take(8) else emptyList()
+    val header=original.text.lineSequence().take(12).firstOrNull { it.startsWith("# ") }
+        ?.removePrefix("# ")?.filterNot(Char::isISOControl)?.trim()?.takeIf { it.isNotEmpty() }
+    val title = (sections.firstOrNull()?.heading ?: header ?: fileName.substringBeforeLast('.')).ifBlank { fileName }.take(140)
+    val document = BrainDocument(id, fileName, original.digest, original.contentHash, legacyId, now, generation)
     val root = BrainNode(id, title, original.text.take(BrainBodyLimit), BrainKind.DOCUMENT,
         BrainOrigin.MARKDOWN, fileName, now, now)
     val extracts = sections.map {
@@ -123,5 +127,35 @@ internal fun nativeDocumentCandidates(graph: BrainGraph, doc: BrainDocument, chu
         BrainProposal(brainId("link:$edgeId"), "Markdown ${doc.nodeId}", block.text, relation = edge,
             reason = "Projeto nomeado explicitamente no título").checked()
     }.take(16).toList()
-    return (explicit + found).distinctBy(BrainProposal::id)
+    val label = Regex("""^(?:[-*+]\s+)?\*\*([^*:\n]{2,70}):\*\*\s+(.+)$""")
+    val facts = rawLines.mapNotNull { line ->
+        val match = label.matchEntire(line) ?: return@mapNotNull null
+        if (line.length !in 12..900 || containsCredential(line)) return@mapNotNull null
+        val key = match.groupValues[1].trim()
+        val value = match.groupValues[2].trim()
+        val kind = when (brainSearchText(key)) {
+            "fontes", "atualizacao", "finalidade" -> return@mapNotNull null
+            "projeto" -> BrainKind.PROJECT
+            "funcionario" -> BrainKind.EMPLOYEE
+            "ferramenta" -> BrainKind.TOOL
+            "pessoa" -> BrainKind.PERSON
+            "decisao", "decisoes" -> BrainKind.DECISION
+            "pendencia", "pendencias", "tarefa", "proximo passo" -> BrainKind.TASK
+            "objetivo", "meta", "direcao futura" -> BrainKind.GOAL
+            "tecnologia" -> BrainKind.TECHNOLOGY
+            else -> semanticKind(line)
+        }
+        val title = if (kind == BrainKind.PROJECT || kind == BrainKind.PERSON) value.substringBefore(" — ")
+            else "$key: ${value.take(64)}"
+        brainFact(graph, title, line, kind, "Markdown ${doc.nodeId}", now)
+    }
+    // Exigir evidência descritiva na mesma seção, sem promover todo título a projeto.
+    val described=Regex("""(?m)^#{2,5} +(?:\d+[.)] +)?([^\n#]{2,80}) *\n(?:[ \t]*\n)*(?:- )?\*\*Identidade:\*\* +([^\n]{8,500})""",RegexOption.IGNORE_CASE)
+        .findAll(chunk).mapNotNull { m ->
+            val name=m.groupValues[1].trim()
+            if(!Regex("""\b(jogo|roguelike|sandbox|projeto|aplicativo|sistema|plataforma|software|app)\b""").containsMatchIn(brainSearchText(m.groupValues[2])) ||
+                graph.nodes.any{brainSearchText(it.title)==brainSearchText(name)} || name.startsWith("Projeto:",true)) null
+            else brainFact(graph,name,m.value,BrainKind.PROJECT,"Markdown ${doc.nodeId}",now)
+        }.toList()
+    return (explicit + found + facts + described).distinctBy(BrainProposal::id)
 }

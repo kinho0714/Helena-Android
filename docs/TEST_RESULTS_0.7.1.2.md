@@ -10,12 +10,10 @@
 | Runtime | Biblioteca local ARM64 idêntica à da 0.7.1.1. Pesos são downloads opcionais. |
 | Login e dados | Navegação de autenticação, registro de perfis, backup e ProjectStore comparados com a base. Regressões JVM aprovadas. A instalação física e as sessões ativas precisam do A14. |
 
-**Certificado SHA-256**
-
+**Certificado SHA-256**  
 e59382c3877589d46703aafe129315b5ca160187ccd166cf6639d7219b6773bb
 
-**APK SHA-256**
-
+**APK SHA-256**  
 6aa39496b3af90678e4e7879bc23000c33a97f4375d93f288b5082e9cfb0d56a
 
 ## Reavaliação do relatório físico anterior

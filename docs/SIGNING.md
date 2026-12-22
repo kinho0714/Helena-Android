@@ -1,5 +1,3 @@
-> Histórico da transição de assinatura. Para o procedimento atual, veja [Build e assinatura externa](../README_BUILD.md#assinatura-externa).
-
 # Assinatura da laCreme
 
 ## Identidade definitiva

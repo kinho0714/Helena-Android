@@ -225,6 +225,7 @@ internal fun officeWebStatus(
     session == TabSession.ACTIVE -> OfficeStatus(OfficeAvailability.AVAILABLE, detail = "Sessão ativa na última verificação.")
     session == TabSession.SIGN_IN -> OfficeStatus(OfficeAvailability.CONFIGURED, OfficeActivity.WAITING, session.label)
     session == TabSession.EXTERNAL_SIGN_IN -> OfficeStatus(OfficeAvailability.CONFIGURED, OfficeActivity.WAITING, session.label)
+    session == TabSession.UNKNOWN -> OfficeStatus(OfficeAvailability.UNKNOWN, detail = "Verificação inconclusiva. Abra o perfil na aba e verifique novamente.")
     else -> OfficeStatus(OfficeAvailability.UNKNOWN, detail = "Sessão ainda não verificada.")
 }
 

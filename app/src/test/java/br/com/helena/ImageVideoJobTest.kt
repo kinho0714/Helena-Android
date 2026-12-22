@@ -8,16 +8,16 @@ import org.junit.Test
 
 class ImageVideoJobTest {
     @Test fun directImageGoesToAnUniqueNamedTabWithoutPlanningAVideo() {
-        val tab = newTab(Provider.CHATGPT, "CanvasLab gpt")
-        val plan = checkNotNull(singleImagePlan("gere uma imagem de um café na aba CanvasLab gpt", listOf(tab)))
+        val tab = newTab(Provider.CHATGPT, "zEric gpt")
+        val plan = checkNotNull(singleImagePlan("gere uma imagem de um café na aba zEric gpt", listOf(tab)))
         assertEquals(tab.id, plan.source)
         assertTrue(plan.imageOnly)
         assertTrue(ImageVideoJob.read(ImageVideoJob(plan).toJson()).plan.imageOnly)
         assertThrows(ApiFailure::class.java) {
-            singleImagePlan("gere uma imagem de um café na aba CanvasLab gpt", listOf(tab, tab.copy(id = "other")))
+            singleImagePlan("gere uma imagem de um café na aba zEric gpt", listOf(tab, tab.copy(id = "other")))
         }
         assertThrows(ApiFailure::class.java) {
-            singleImagePlan("gere uma imagem na aba CanvasLab gpt", listOf(tab))
+            singleImagePlan("gere uma imagem na aba zEric gpt", listOf(tab))
         }
     }
 
@@ -53,34 +53,34 @@ class ImageVideoJobTest {
 
     @Test
     fun directWanRequestNeedsOnlyTheImageTab() {
-        val prompt = "Na aba CanvasLab, gere uma imagem da lata e depois use o Wan 2.2 para fazer um vídeo."
+        val prompt = "Na aba zEric, gere uma imagem da lata e depois use o Wan 2.2 para fazer um vídeo."
         assertTrue(requestsImageVideo(prompt))
         assertTrue(requestsWan(prompt))
         val plan = imageVideoPlan(
             """{"source":1,"destination":0,"image":"Lata roxa","video":"Zoom suave"}""",
-            listOf("canvaslab"), wan = true
+            listOf("zeric"), wan = true
         )
-        assertEquals(ImageVideoPlan("canvaslab", "", "Lata roxa", "Zoom suave", wan = true), plan)
+        assertEquals(ImageVideoPlan("zeric", "", "Lata roxa", "Zoom suave", wan = true), plan)
         val sent = ImageVideoJob(plan, submittedImagePrompt = plan.promptFor(false))
         assertEquals(sent, ImageVideoJob.read(sent.toJson()))
     }
 
     @Test
     fun screenshotRequestPlansLocallyAndKeepsOnlyCreativeDirections() {
-        val prompt = "Helena, na aba CanvasLab, gere uma imagem vertical de uma lata roxa de energético Exemplo, " +
+        val prompt = "Helena, na aba zEric, gere uma imagem vertical de uma lata roxa de energético Zé Curtin, " +
             "com o nome bem legível, fundo escuro e luz neon. Salve a imagem no laCreme e depois " +
             "use essa mesma imagem no Wan 2.2 grátis para criar um anúncio com zoom suave na lata. " +
             "Se o clipe for mais curto, complete os 10 segundos com a imagem da lata na tela final. " +
             "Me avise aqui quando o vídeo estiver pronto."
         val tabs = listOf(
             AccountTab("another", Provider.CHATGPT, "Pessoal", Provider.CHATGPT.home),
-            AccountTab("canvaslab", Provider.CHATGPT, "CanvasLab", Provider.CHATGPT.home)
+            AccountTab("zeric", Provider.CHATGPT, "zEric", Provider.CHATGPT.home)
         )
         assertTrue(requestsImageVideo(prompt))
         assertTrue(requestsWan(prompt))
         assertEquals(
-            ImageVideoPlan("canvaslab", "",
-                "vertical de uma lata roxa de energético Exemplo, com o nome bem legível, fundo escuro e luz neon",
+            ImageVideoPlan("zeric", "",
+                "vertical de uma lata roxa de energético Zé Curtin, com o nome bem legível, fundo escuro e luz neon",
                 "criar um anúncio com zoom suave na lata", wan = true),
             localWanPlan(prompt, tabs)
         )
@@ -92,10 +92,10 @@ class ImageVideoJobTest {
     @Test
     fun geminiPlanAcceptsFencedJsonAndRejectsIncompleteResponses() {
         val fenced = "```json\n{\"source\":1,\"image\":\"lata\",\"video\":\"zoom\"}\n```"
-        assertEquals(ImageVideoPlan("canvaslab", "", "lata", "zoom", wan = true),
-            imageVideoPlan(fenced, listOf("canvaslab"), wan = true))
+        assertEquals(ImageVideoPlan("zeric", "", "lata", "zoom", wan = true),
+            imageVideoPlan(fenced, listOf("zeric"), wan = true))
         assertThrows(ApiFailure::class.java) {
-            imageVideoPlan("""{"source":1,"image":"lata" """, listOf("canvaslab"), wan = true)
+            imageVideoPlan("""{"source":1,"image":"lata" """, listOf("zeric"), wan = true)
         }
     }
 
@@ -116,7 +116,7 @@ class ImageVideoJobTest {
 
     @Test
     fun wanAndUnconfirmedSendSurviveRestart() {
-        val plan = ImageVideoPlan("canvaslab", "", "Foto", "Vídeo", wan = true)
+        val plan = ImageVideoPlan("zeric", "", "Foto", "Vídeo", wan = true)
         val pending = ImageVideoJob(plan = plan, step = ImageVideoStep.IMAGE_SUBMIT)
         assertEquals(pending, ImageVideoJob.read(pending.toJson()))
         val waiting = pending.copy(step = ImageVideoStep.VIDEO_WAIT, imageType = "image/png", wanEvent = "job-1234")
@@ -125,7 +125,7 @@ class ImageVideoJobTest {
 
     @Test
     fun savedConversationRemainsBoundToTheImageStep() {
-        val plan = ImageVideoPlan("canvaslab", "", "Foto", "Vídeo", wan = true)
+        val plan = ImageVideoPlan("zeric", "", "Foto", "Vídeo", wan = true)
         val waiting = ImageVideoJob(plan, step = ImageVideoStep.IMAGE_WAIT,
             imageConversation = "https://chatgpt.com/c/test-thread")
         assertEquals(waiting, ImageVideoJob.read(waiting.toJson()))

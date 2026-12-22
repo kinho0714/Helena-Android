@@ -1,0 +1,36 @@
+Arquivos alterados ou criados na 0.7.8 em relação à base 0.7.7
+
+M CHANGELOG.md
+M README.md
+M ROADMAP.md
+M app/build.gradle.kts                                   localPreview: versionCode 50, versionName 0.7.8 (outro ramo 23/0.6.5 e assinatura sem alteração)
+M app/src/main/java/br/com/helena/BackupPanel.kt         texto do backup e prévia com fluxos
+M app/src/main/java/br/com/helena/HelenaChat.kt          WorkflowRunner no ViewModel, threadExists
+M app/src/main/java/br/com/helena/HelenaChatScreen.kt    sugestão de fluxo da Helena e menu + → Executar fluxo
+M app/src/main/java/br/com/helena/MainActivity.kt        backup v5 (exportar e restaurar fluxos)
+M app/src/main/java/br/com/helena/PortableBackup.kt      formato 5 (workflows/definitions.json), leitura 1 a 5
+M app/src/main/java/br/com/helena/ProjectDesk.kt         botão e tela de Fluxos, linha no Resumo, fluxos em Tarefas e Resultados
+M app/src/main/java/br/com/helena/SkillRunner.kt         prepare com ID reservado/fluxo/contexto, confirmAndStart, tipo de falha e retryAt, origem Fluxo sem chat por etapa
+M app/src/main/java/br/com/helena/Skills.kt              entradas (dados), origem WORKFLOW, campos retryAt/failure/workflow, briefing 1.1.0
+M app/src/main/java/br/com/helena/Terminal.kt            comandos fluxos e fluxo iniciar|status|retomar|cancelar, pendências e efeitos
+M app/src/main/java/br/com/helena/TerminalController.kt  ligação dos comandos de fluxo com o WorkflowRunner
+M app/src/main/java/br/com/helena/TerminalScreen.kt      cartões de início e cancelamento de fluxo
+A app/src/main/java/br/com/helena/Workflows.kt           definição, catálogo de saídas, modelos, validação, backup e sugestão (camada pura)
+A app/src/main/java/br/com/helena/WorkflowEngine.kt      motor, registro de execuções, reconciliação, eventos (camada pura)
+A app/src/main/java/br/com/helena/WorkflowRunner.kt      ponte Android (SkillRunner, escritório, chat)
+A app/src/main/java/br/com/helena/WorkflowsScreen.kt     interface Compose (início, editor, prévia, execução)
+A app/src/test/java/br/com/helena/Workflows078Test.kt
+A app/src/test/java/br/com/helena/Regression078Test.kt
+M design/DESIGN.md
+M docs/ROADMAP.md
+M docs/SKILLS.md
+M docs/TERMINAL.md
+A docs/WORKFLOWS.md
+A docs/TEST_REPORT_0.7.8.md
+A docs/PENDENCIAS_0.7.8.md
+A docs/CHECKLIST_A14_0.7.8.md
+A docs/ARQUIVOS_MODIFICADOS_0.7.8.txt
+A docs/renders_0.7.8/ (9 capturas Robolectric com dados fictícios)
+
+Sem alteração: assinatura, perfis Web e sessões, modelos ARM64 e runtime nativo, abas, downloads, ImageVideoWorkflow e mídia,
+grafo do Segundo Cérebro, escritório (HelenaOrchestrator), testes anteriores (incluindo 074-01 a 074-06).

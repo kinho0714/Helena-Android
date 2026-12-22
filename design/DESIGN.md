@@ -1,5 +1,46 @@
 # Identidade visual da laCreme
 
+## Sistema visual 0.7.3
+
+Referência: interface móvel escura e minimalista enviada pelo usuário, adaptada às funções da laCreme. A identidade roxa e o monograma LC foram mantidos.
+
+### Estrutura de navegação
+
+- **Três destinos fixos** na barra inferior: Helena (chat), Abas (navegador multiabas) e Mais (central de áreas). Os rótulos são sempre visíveis, e um ponto lavanda em "Mais" indica atividade em execução.
+- **Gaveta (☰)** em todas as telas do chat: destinos, conversas do projeto ativo, "Gerenciar" e, no rodapé, "Nova conversa", busca e configurações.
+- **Central "Mais"**: grade de duas colunas. Cada cartão traz título, ícone com a cor da área e uma linha de estado real. Busca no rodapé.
+- **Configurações**: grupos arredondados (Inteligência, Memória, Escritório, Sistema e Sobre) com busca no rodapé.
+- Projetos e Segundo Cérebro abertos por "Mais" voltam para "Mais".
+
+### Chat
+
+- Cabeçalho único: botão de gaveta, título da conversa, subtítulo com o motor (toque para trocar), indicador de atividades e opções.
+- A área de leitura não tem atalhos fixos. Ações ficam no "+" do campo, no menu de opções e em "Mais".
+- Conversa vazia: monograma, saudação pelo horário, "Em que posso ajudar?" e no máximo duas sugestões baseadas em estado real. Sem atividades fictícias.
+- Mensagens: as suas em bolha elevada à direita; as da Helena em largura total, com o motor ou modelo no rótulo.
+- Campo em pílula elevada com "+" contextual. Imagem → Vídeo só aparece com aba de mídia configurada ou quando o texto menciona imagem ou vídeo.
+
+### Tokens
+
+| Token | Valor | Uso |
+|---|---|---|
+| Night | #100D14 | Fundo |
+| Panel | #1B1722 | Superfície |
+| Selected | #2A2433 | Cartões, pílulas e bolhas (`surfaceContainerHigh`) |
+| Line | #3B3346 | Divisores discretos |
+| Lavender | #C7A2F0 | Identidade, ação primária e seleção |
+
+Raios: 22 dp para cartões e grupos, 28–30 dp para pílulas, círculos para botões da barra superior (44 dp). Área de toque mínima: 48 dp.
+
+### Componentes (`LaCremeShell.kt`)
+
+`LaCremeNavBar`, `LaCremeTopBar`, `LaCremeRoundButton`, `LaCremeActivityButton`, `LaCremeSearchPill`, `MoreHub`, `SettingsHub` e `ConversationDrawer`. A montagem dos itens com números reais fica em `LaCremeHubs.kt`.
+
+### Movimento
+
+Gaveta: deslizamento de 220 ms com fundo escurecido. Destinos da barra: transição de cor de 180 ms. Nada anima em repouso.
+
+
 Referência aprovada: laCreme 0.6.5 “novo visual paleta original”, consolidada no código e no APK da 0.6.6.
 
 | Peça | Fonte | Referência histórica |
@@ -174,3 +215,28 @@ Atividades tem acesso direto na navegação de trabalho. O item agrupa estado, d
 - Microinterações: cartões reduzem levemente a escala ao toque, e o controle segmentado anima a cor do item escolhido em 180 ms.
 - Estados vazios, erros e carregamento tratados em cada tela.
 - Otimização para o Galaxy A14: animações contínuas só para o pulso de quem trabalha; demais transições são pontuais.
+
+## 0.7.1.11 · Janelas e ações inferiores
+
+A área de trabalho aplica uma única união de safeDrawing e IME. Escritório e tarefas ocupam essa área como superfícies da Activity com retorno próprio. Manter a lista em área flexível e a ação inferior rolável em alturas críticas. Ações não dependem de margem fixa. Em telas pequenas, preservar legibilidade dos motivos de pausa. Referência visual, paleta, navegação, ícone LC e animações permanecem os da base aprovada.
+
+## Helena Genesis · 0.7.1.12
+
+Entrada em Inteligência da Helena. A tela usa a superfície do Workspace, títulos serifados, paleta roxa, estados textuais, rolagem e controles de revisão. O editor separa texto completo e instrução curta. A seleção de destino permite busca. A confirmação de lote explicita a contagem de divergências. A revisão mantém a fonte na mesma ficha da proposta. Validar teclado, gestos, três botões e fonte ampliada no A14.
+
+## Terminal · 0.7.7
+
+- Tela cheia sobre o Workspace, no roxo noturno da marca (`Night`), com a saída num painel mais escuro (`0xFF16121C`) e texto `0xFFE9E1F2`. Título em serifa, como as demais telas.
+- Saída em monoespaçada e selecionável. Cores por tipo: comando em lavanda, aviso em cinza, erro em rosa, resultado em menta. O corpo dos resultados usa o mesmo Markdown do chat.
+- Cartões de escopo, prévia e cancelamento com borda âmbar e texto `Ink`. Ação principal preenchida, alternativa em texto.
+- Entrada em pílula com o prefixo "›", envio em círculo de 48 dp, exemplos em chips que só preenchem e ferramentas (Anterior, Seguinte, Copiar saída, Limpar) acima do teclado.
+- Indicadores de estado no cabeçalho: autorização (âmbar aguardando, menta autorizado, rosa negado) e executor.
+
+## Fluxos · 0.7.8
+
+- Tela cheia sobre o Workspace, como o Terminal: fundo `Night`, cartões `Panel` com borda `Line`, título em serifa e voltar por gesto, botão ou 3 botões (volta à lista de fluxos antes de sair).
+- Estados sempre escritos em pílulas, com cor de apoio: em andamento periwinkle, aguardando aprovação/pausado/conferência âmbar, aguardando resposta lavanda, erro rosa, concluído menta, cancelado cinza. Barra de progresso com a mesma cor.
+- Cartão de aprovação com borda âmbar: projeto, destino, executor, autorizações, pedido editável, trechos com caixas de seleção (travados com o motivo), e o texto exato em monoespaçada selecionável numa área rolável de até 280 dp.
+- Editor em coluna única: etapas como cartões com mover/remover em botões redondos de 48 dp, executor em menu, entradas de dados escolhidas em menu "Saída da etapa N · campo" e a linha "Usada por" em periwinkle. Problemas bloqueantes em rosa, avisos em âmbar, com botão **Ativar** quando falta alcance.
+- Avisos curtos no topo somem sozinhos em 6 s (leitura polida pelo TalkBack). Listas preguiçosas e prévia recalculada só após 300 ms sem digitar, para o A14.
+- Capturas Robolectric em docs/renders_0.7.8 (dados fictícios). Não substituem a verificação no aparelho.

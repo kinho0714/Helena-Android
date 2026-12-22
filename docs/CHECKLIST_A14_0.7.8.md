@@ -1,0 +1,20 @@
+# Galaxy A14 · roteiro da 0.7.8 (cerca de 10 min, filmável)
+
+Use conteúdo fictício. Oculte notificações, e-mails, OTP e chaves antes de gravar. Anote o minuto e a mensagem visível de qualquer falha. **Use só o APK assinado com a chave oficial.** O APK `.preview.dev` deste ambiente é de teste e instala como app separado. Não esgote cotas nem provoque aquecimento de propósito.
+
+Preparação (fora da gravação): Aurora com resumo citando "Nebulosa" e uma tarefa aberta; Aurora II citando "Canela". Skills **Resumir projeto**, **Revisar pendências** e **Preparar briefing para zEric** ativas em Aurora. Aba do zEric cadastrada no Escritório com permissão de texto.
+
+| Min | Passo | Esperado | OK? |
+|---|---|---|---|
+| 0:00 | **1. Atualização.** Na 0.7.7 oficial, exporte um backup. Instale com **Atualizar**. Se pedir desinstalação, pare. | Versão 0.7.8 (50). Perfis Web, abas, modelos, tarefas, downloads, grafo, projetos, skills e histórico do Terminal intactos. | |
+| 0:45 | **2. Modelo.** Workspace → Aurora → **Fluxos** → *Preparar atualização do projeto* → **Usar modelo**. Mova a etapa 2 para cima e de volta, renomeie para "Atualização Aurora" e **Salvar fluxo**. | Editor em português com 3 etapas, "Usada por" nas etapas 1 e 2, nenhum problema bloqueante. Fluxo salvo (revisão 1). | |
+| 1:45 | **3. Início e aprovação.** **Iniciar** → prévia ("não autoriza nenhum envio") → **Iniciar fluxo**. Na aprovação, retire o trecho de sugestões e edite o pedido. Toque duas vezes rápido em **Aprovar**. | Etapas 1 e 2 Concluídas sem pedir nada. Cartão mostra Aurora, destino zEric, executor, autorizações e o texto exato (com Nebulosa, sem Canela). O texto muda ao retirar o trecho. Uma tarefa só; estado "Aguardando resposta · 2/3". | |
+| 3:00 | **4. Abrir a tarefa.** **Abrir tarefa** → aprove o plano → copie e abra a aba do zEric. **Não envie ainda.** | Fluxo assistido de sempre; nada foi enviado sozinho. | |
+| 3:45 | **5. Troca e recentes.** Volte, troque para **Aurora II** → Fluxos → *Revisão offline* → Usar modelo → Salvar → Iniciar → Iniciar fluxo. Feche o app pelos recentes. | Aurora II conclui 2/2 com Canela e sem Nebulosa. A execução da Aurora não aparece em Aurora II. | |
+| 5:00 | **6. Reabrir e concluir.** Reabra → Aurora → Fluxos. Envie manualmente na aba e cole a resposta na tarefa. | A mesma execução (mesmo ID) em "Aguardando resposta"; nenhuma etapa local refeita, nenhuma tarefa nova. Após colar: tarefa 1/1, fluxo **3/3**, resultado final na conversa onde começou e em Resultados, com acesso às etapas 1 e 2 (**Conferir saída**). | |
+| 6:30 | **7. Terminal.** Abra o Terminal em Aurora, autorize, digite `fluxos`, depois `fluxo status` + ID curto e `fluxo iniciar fluxo.preparar_atualizacao` (o ID não muda ao renomear) → **Descartar**. Em Aurora II, `fluxo status` com o mesmo ID. | Lista do projeto; estado Concluído 3/3; prévia que não autoriza envio; em Aurora II "Nenhuma execução". | |
+| 7:30 | **8. Recusa e cancelamento.** Em Aurora, inicie *Atualização Aurora* outra vez, aguarde a aprovação e toque **Recusar**. Inicie de novo, aprove, e então **Cancelar fluxo** → confirmar. | Recusar: cancelado, "Nada foi enviado". Cancelar após aprovar: explica que a tarefa continua e que um envio manual não é desfeito. | |
+| 8:30 | **9. Gatilho e sugestão.** No editor do fluxo offline (Aurora II), ligue "Sugerir quando uma tarefa deste projeto for concluída" e salve. Conclua uma tarefa de Aurora II. Escreva no chat de Aurora "prepare a atualização do projeto". | Em Fluxos de Aurora II aparece uma sugestão pendente (nada iniciado). No chat, chip "ver prévia do fluxo" que só abre a prévia. | |
+| 9:15 | **10. Acessibilidade e modo avião.** Fonte grande, teclado aberto no editor, gestos e 3 botões para voltar; TalkBack no estado da execução. Modo avião: inicie a revisão offline. | Nada cortado; voltar retorna à lista antes de sair; estado lido pelo TalkBack. Fluxo offline conclui sem rede. | |
+
+Ao final, registre: aparelho, Android, versão instalada, tempo total e falhas com minuto. Opcional fora da gravação: restaurar o backup do passo 1 num perfil de teste e conferir que os gatilhos voltam desligados.

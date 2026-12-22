@@ -136,14 +136,14 @@ class IntelligenceTest {
 
     @Test
     fun planningRequiresExplicitTabAuthorizationForCrossAccountTransfers() {
-        val tabs = listOf("work" to "CanvasLab", "other" to "clipelab", "more" to "CanvasLab 2")
+        val tabs = listOf("work" to "zEric", "other" to "kiin", "more" to "zEric 2")
         assertEquals(listOf("work", "other"),
-            authorizedMediaTabs("Gere imagem na aba CanvasLab e depois vídeo na aba clipelab.", tabs, wan = false))
+            authorizedMediaTabs("Gere imagem na aba zEric e depois vídeo na aba kiin.", tabs, wan = false))
         assertEquals(listOf("work", "other"),
             authorizedMediaTabs("Na primeira aba gere a foto. Na segunda aba faça um clipe.", tabs, wan = false))
-        assertEquals(listOf("more"), authorizedMediaTabs("Gere imagem na aba CanvasLab 2 e use o Wan.", tabs, wan = true))
+        assertEquals(listOf("more"), authorizedMediaTabs("Gere imagem na aba zEric 2 e use o Wan.", tabs, wan = true))
         assertThrows(ApiFailure::class.java) {
-            authorizedMediaTabs("Crie imagem na aba CanvasLab e leve para uma ferramenta qualquer.", tabs, wan = false)
+            authorizedMediaTabs("Crie imagem na aba zEric e leve para uma ferramenta qualquer.", tabs, wan = false)
         }
         assertThrows(ApiFailure::class.java) {
             authorizedMediaTabs("Gere na aba outra e use no Wan.", tabs.take(1), wan = true)
@@ -202,10 +202,10 @@ class IntelligenceTest {
                 val envelope = if (engine == Engine.GEMINI)
                     JSONObject("""{"candidates":[{"content":{"parts":[{"text":$json}]}}]}""")
                 else JSONObject("""{"choices":[{"message":{"content":$json}}]}""")
-                val result = runCatching { validateMediaAction(HelenaApi.responseText(engine, envelope), listOf("canvaslab", "clipelab"), wan) }
+                val result = runCatching { validateMediaAction(HelenaApi.responseText(engine, envelope), listOf("zeric", "kiin"), wan) }
                 if (expected == "auto") {
-                    assertEquals(prompt, "canvaslab", result.getOrThrow().source)
-                    assertEquals(prompt, if (wan) "" else "clipelab", result.getOrThrow().destination)
+                    assertEquals(prompt, "zeric", result.getOrThrow().source)
+                    assertEquals(prompt, if (wan) "" else "kiin", result.getOrThrow().destination)
                 } else assertEquals(prompt, ApiIssue.MANUAL, (result.exceptionOrNull() as ApiFailure).issue)
             }
         }

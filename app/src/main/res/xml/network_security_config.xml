@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 0.7.9 · Produção continua só com HTTPS e com as autoridades do sistema (nada de certificados do usuário).
+     HTTP sem criptografia é permitido apenas para o próprio aparelho: servidor MCP de demonstração e canal da CLI
+     pareada, ambos presos a 127.0.0.1. Nenhum outro destino aceita texto claro. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+</network-security-config>

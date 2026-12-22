@@ -19,13 +19,13 @@ internal object BrainArchive {
 
     fun writeEntries(zip: ZipOutputStream, prefix: String, bundle: BrainBundle) {
         val graph = bundle.graph
-        require(graph.nodes.none { containsCredential("${it.title}\n${it.body}\n${it.source}") } &&
-            graph.edges.none { containsCredential("${it.label}\n${it.evidence}") } &&
+        require((graph.nodes + graph.trash.flatMap { it.nodes }).none { containsCredential("${it.title}\n${it.body}\n${it.source}") } &&
+            (graph.edges + graph.trash.flatMap { it.edges }).none { containsCredential("${it.label}\n${it.evidence}") } &&
             graph.history.none { containsCredential("${it.title}\n${it.action}") } &&
-            graph.documents.none { containsCredential(it.name) } && graph.revisions.none { it.proposal.containsSecret() }) { "Remova credenciais da memória antes de exportar." }
+            graph.allBrainDocuments().none { containsCredential(it.name) } && graph.revisions.none { it.proposal.containsSecret() }) { "Remova credenciais da memória antes de exportar." }
         val memory = graph.encodeBrain()
         val notes = exportBrainMarkdown(graph).toByteArray()
-        val originals = graph.documents.map { doc ->
+        val originals = graph.allBrainDocuments().distinctBy { it.digest }.map { doc ->
             val file = checkNotNull(bundle.originals[doc.digest])
             val bytes = readBrainBytes(file, MaxProjectBytes)
             val parsed = inspectBrainMarkdown(bytes)
@@ -104,10 +104,10 @@ internal object BrainArchive {
             zip.closeEntry()
         }
         val checked = requireNotNull(graph)
-        require(expected.isEmpty() && checked.documents.map(BrainDocument::digest).toSet() == files.keys) {
+        require(expected.isEmpty() && checked.allBrainDocuments().map(BrainDocument::digest).toSet() == files.keys) {
             "O backup da memória está incompleto."
         }
-        for (doc in checked.documents) {
+        for (doc in checked.allBrainDocuments()) {
             val actual = inspectBrainMarkdown(readBrainBytes(files.getValue(doc.digest), MaxProjectBytes))
             require(actual.digest == doc.digest && actual.contentHash == doc.contentHash)
         }

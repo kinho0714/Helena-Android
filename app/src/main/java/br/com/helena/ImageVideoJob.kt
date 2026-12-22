@@ -135,7 +135,8 @@ internal data class ImageVideoJob(
     val plannerModel: String? = null,
     val wanDispatchUnconfirmed: Boolean = false,
     val imageDigest: String? = null,
-    val videoDigest: String? = null
+    val videoDigest: String? = null,
+    val destinationWorker: String? = null
 ) {
     fun maySubmitWan(): Boolean = wanEvent == null && !wanDispatchUnconfirmed
 
@@ -151,7 +152,7 @@ internal data class ImageVideoJob(
         .put("wan", plan.wan).put("imageOnly", plan.imageOnly).put("wanEvent", wanEvent)
         .put("imageConversation", imageConversation).put("videoConversation", videoConversation)
         .put("submittedImagePrompt", submittedImagePrompt)
-        .put("planner", planner?.name).put("plannerModel", plannerModel)
+        .put("destinationWorker",destinationWorker).put("planner", planner?.name).put("plannerModel", plannerModel)
         .put("wanDispatchUnconfirmed", wanDispatchUnconfirmed)
         .put("imageDigest", imageDigest).put("videoDigest", videoDigest).toString()
 
@@ -175,7 +176,8 @@ internal data class ImageVideoJob(
                 json.optString("plannerModel").takeIf { it.isNotBlank() },
                 json.optBoolean("wanDispatchUnconfirmed"),
                 json.optString("imageDigest").takeIf { it.length == 64 },
-                json.optString("videoDigest").takeIf { it.length == 64 }
+                json.optString("videoDigest").takeIf { it.length == 64 },
+                json.optString("destinationWorker").takeIf { it.isNotBlank() }
             )
         }
     }
@@ -191,14 +193,50 @@ private val SingleImage = Regex(
 
 internal fun singleImageRequest(prompt: String): Pair<String, String>? {
     if (requestsImageVideo(prompt) || requestsWan(prompt)) return null
+    TabFirstImage.matchEntire(prompt)?.let {
+        return it.groupValues[1].trim(' ', '"', '“', '”') to it.groupValues[2].trim(' ', ':', ',', '.', '!', '?').take(4000)
+    }
     val match = SingleImage.matchEntire(prompt) ?: return null
     return match.groupValues[2].trim().trim('"', '“', '”') to match.groupValues[1].trim().take(4000)
 }
 
-internal fun singleImagePlan(prompt: String, tabs: List<AccountTab>): ImageVideoPlan? {
+internal fun singleImagePlan(prompt: String, tabs: List<AccountTab>, employees: List<Employee> = emptyList()): ImageVideoPlan? {
     val (name, detail) = singleImageRequest(prompt) ?: return null
     if (detail.isBlank()) throw ApiFailure("Diga o que a imagem deve mostrar na aba “$name”.")
-    val tab = tabs.singleOrNull { normalizedLabel(it.label) == normalizedLabel(name) }
+    val tab = tabs.singleOrNull { matchesWebTab(name, it, employees) }
         ?: throw ApiFailure("Não encontrei uma única aba interna do ChatGPT chamada “$name”.")
+    val owners = employees.filter { it.link.kind == OfficeKind.WEB && it.link.target == tab.id }
+    if (owners.any { !it.enabled || OfficePermission.OFFICE_FILES !in it.permissions })
+        throw ApiFailure("Ative as atribuições e a permissão de arquivos deste funcionário para gerar a imagem.")
     return ImageVideoPlan(tab.id, "", detail, "", imageOnly = true)
+}
+
+private val TabFirstImage = Regex(
+    """(?is)^\s*(?:helena[,:! ]+)?(?:na|pela)\s+aba\s+(.+?)[,:\s]+(?:me\s+)?(?:gere|crie|faça|produza|gera|faz)\s+(?:uma?\s+)?(?:imagem|foto)\b(.*)$"""
+)
+
+internal fun sameOfficeName(a: String, b: String): Boolean {
+    fun words(s: String) = normalizedLabel(s).split(Regex("""[\s·]+""")).sorted()
+    return a.isNotBlank() && words(a) == words(b)
+}
+
+private fun matchesWebTab(name: String, tab: AccountTab, team: List<Employee>): Boolean {
+    fun matches(label: String): Boolean {
+        if (sameOfficeName(label, name)) return true
+        if (tab.provider != Provider.CHATGPT) return false
+        fun canonical(text: String) = normalizedLabel(text).replace(Regex("""\bchatgpt\b"""), "gpt")
+        return sameOfficeName(canonical(label), canonical(name)) ||
+            sameOfficeName("gpt ${canonical(label)}", canonical(name))
+    }
+    return matches(tab.label) || normalizedLabel(tab.id) == normalizedLabel(name) ||
+        team.any { it.link.kind == OfficeKind.WEB && it.link.target == tab.id &&
+            (matches(it.name) || normalizedLabel(it.id) == normalizedLabel(name)) }
+}
+
+internal fun directedWebText(prompt: String, team: List<Employee>, tabs: List<AccountTab>): String? {
+    val match = Regex("""(?is)^\s*(?:helena[,:! ]+)?(?:na|pela)\s+aba\s+(.+?)[,:\s]+(?:me\s+)?((?:escreva|resuma|analise|explique|traduza|redija|pesquise|envie)\s+.+)$""")
+        .matchEntire(prompt) ?: return null
+    val target = tabs.singleOrNull { matchesWebTab(match.groupValues[1], it, team) }
+    val member = team.singleOrNull { it.link.kind == OfficeKind.WEB && it.link.target == target?.id }
+    return "Peça para ${member?.id ?: "aba não identificada"}: ${match.groupValues[2]}"
 }

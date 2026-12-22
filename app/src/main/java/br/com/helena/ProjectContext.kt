@@ -18,6 +18,10 @@ internal fun projectExcerpt(markdown: String, request: String): String {
         body.clear()
     }
     for (line in markdown.lineSequence()) {
+        if (sensitiveField(line)) {
+            if (Heading.matches(line)) { finish(); heading = "" }
+            continue
+        }
         if (Heading.matches(line)) {
             finish()
             heading = line.take(140)

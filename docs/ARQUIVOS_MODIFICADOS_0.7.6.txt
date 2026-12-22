@@ -1,0 +1,31 @@
+Arquivos alterados ou criados na 0.7.6 em relação à base 0.7.5
+
+M CHANGELOG.md
+M README.md
+M app/build.gradle.kts
+M app/src/main/java/br/com/helena/BackupPanel.kt
+M app/src/main/java/br/com/helena/BrainStore.kt
+M app/src/main/java/br/com/helena/HelenaChat.kt
+M app/src/main/java/br/com/helena/HelenaChatScreen.kt
+M app/src/main/java/br/com/helena/HelenaCore.kt
+M app/src/main/java/br/com/helena/HelenaOrchestrator.kt
+M app/src/main/java/br/com/helena/HelenaResilience.kt
+M app/src/main/java/br/com/helena/MainActivity.kt
+M app/src/main/java/br/com/helena/OfficePanel.kt
+M app/src/main/java/br/com/helena/PortableBackup.kt
+M app/src/main/java/br/com/helena/ProjectDesk.kt
+M app/src/main/java/br/com/helena/ToolRuntime.kt
+M ROADMAP.md
+M docs/ROADMAP.md
+M docs/SKILLS.md
+A app/src/main/java/br/com/helena/SkillRunner.kt
+A app/src/main/java/br/com/helena/SkillStore.kt
+A app/src/main/java/br/com/helena/Skills.kt
+A app/src/main/java/br/com/helena/SkillsScreen.kt
+A app/src/test/java/br/com/helena/Regression074Test.kt
+A app/src/test/java/br/com/helena/Skills076Test.kt
+A docs/ARQUIVOS_MODIFICADOS_0.7.6.txt
+A docs/CHECKLIST_A14_0.7.6.md
+A docs/PENDENCIAS_0.7.6.md
+A docs/TEST_REPORT_0.7.6.md
+A docs/skills/exemplo/SKILL.md

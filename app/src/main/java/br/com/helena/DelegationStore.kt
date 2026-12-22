@@ -108,7 +108,9 @@ internal class DelegationStore(private val directory: File) {
         }.sortedByDescending(DelegationTask::created)
     }
 
-    fun save(task: DelegationTask) {
+    fun save(task: DelegationTask): Unit = synchronized(ProjectFence086) {
+        if (task.state !in setOf(DelegationState.DONE, DelegationState.CANCELLED))
+            ProjectFence086.admit(directory, task.projectId)
         validateDelegation(task)
         val bytes = task.encode().toByteArray()
         require(bytes.size <= MaxTaskRecord)
@@ -124,6 +126,7 @@ internal class DelegationStore(private val directory: File) {
         } finally {
             temporary.delete()
         }
+        Unit
     }
 
     fun delete(taskId: String) {

@@ -10,18 +10,18 @@ import java.net.URL
 import javax.net.ssl.HttpsURLConnection
 
 internal data class ModelMessage(val fromUser: Boolean, val text: String)
-internal class ApiFailure(
+internal open class ApiFailure(
     message: String, val issue: ApiIssue = ApiIssue.UNKNOWN, val retryAfter: Long? = null,
-    val modelReview: Boolean = false
+    val modelReview: Boolean = false, val httpStatus:Int? = null
 ) : Exception(message)
 
 internal class ApiRequest(val endpoint: String, val headers: Map<String, String> = emptyMap(), val body: JSONObject? = null)
 
 internal object HelenaApi {
     fun planImageVideo(
-        engine: Engine, connection: ApiConnection, prompt: String, tabs: List<AccountTab>, wan: Boolean, allowPaid: Boolean
+        engine: Engine, connection: ApiConnection, prompt: String, tabs: List<AccountTab>, wan: Boolean, allowPaid: Boolean, genesis:String = ""
     ): ImageVideoPlan {
-        val instructions = mediaInstructions(tabs, wan)
+        val instructions = genesis + mediaInstructions(tabs, wan)
         val apiRequest = structuredRequest(engine, connection, instructions, prompt, allowPaid)
         val response = send(engine, apiRequest)
         if (incomplete(engine, response)) throw ApiFailure("O provedor interrompeu o plano antes de concluir.", ApiIssue.INVALID_RESPONSE)
@@ -191,6 +191,9 @@ internal object HelenaApi {
                     .put("contents", contents)
             }
         }
+        requireSafePrompt(body)
+        if (access.secret.length >= 8 && body.toString().contains(access.secret))
+            throw ApiFailure("Envio bloqueado por conter chave configurada.", ApiIssue.CONFIGURATION)
         return ApiRequest(endpoint, headers, body)
     }
 
@@ -218,6 +221,7 @@ internal object HelenaApi {
         if (this == null) emptyList() else List(length()) { optJSONObject(it) }.filterNotNull()
 
     private fun send(engine: Engine, request: ApiRequest): JSONObject {
+        request.body?.let(::requireSafePrompt)
         val client = URL(request.endpoint).openConnection() as HttpsURLConnection
         return try {
             val body = request.body
@@ -277,7 +281,7 @@ internal object HelenaApi {
     ): ApiFailure =
         ApiFailure(if (code == 429 && window != RateWindow.UNKNOWN) {
             val label = if (window == RateWindow.DAY) "diário" else "por minuto"
-            "${engine.title} informou que o limite $label foi atingido."
+            "${engine.title} informou que o limite $label foi atingido (HTTP 429)."
         } else httpMessage(engine, code), when (code) {
             401, 403 -> ApiIssue.AUTH
             402 -> ApiIssue.BILLING
@@ -288,14 +292,16 @@ internal object HelenaApi {
             else -> ApiIssue.CONFIGURATION
         }, retryAfter ?: if (code == 429 && window == RateWindow.DAY && engine == Engine.GEMINI)
             geminiDailyReset(System.currentTimeMillis()) else null,
-            modelReview = engine == Engine.GEMINI && code in setOf(404, 410))
+            modelReview = engine == Engine.GEMINI && code in setOf(404, 410), httpStatus=code)
 
     internal fun httpMessage(engine: Engine, code: Int): String = when (code) {
         400 -> "${engine.title} recusou o pedido. Confira a chave, o modelo e o tamanho da mensagem."
         401, 403 -> "${engine.title} recusou o acesso. Confira a chave e as permissões na plataforma da API."
         402 -> "A API de ${engine.title} exige saldo ou faturamento ativo."
         404, 410 -> "O modelo de ${engine.title} está indisponível para esta chave. Altere o modelo em Conexões."
-        429 -> "${engine.title} atingiu um limite. Confira a cota e o saldo da API."
+        503 -> "${engine.title} indisponível (HTTP 503). Aguarde antes de retomar."
+        408, 504 -> "Timeout HTTP $code em ${engine.title}. Confira se a operação terminou antes de repetir."
+        429 -> "${engine.title} atingiu um limite (HTTP 429). Confira a cota e o saldo da API."
         in 500..599 -> "${engine.title} está temporariamente indisponível (HTTP $code)."
         else -> "${engine.title} recusou a solicitação (HTTP $code)."
     }

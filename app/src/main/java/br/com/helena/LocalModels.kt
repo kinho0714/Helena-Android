@@ -62,11 +62,31 @@ internal data class LocalMetrics(val firstMs: Long?, val totalMs: Long, val toke
     }
 }
 internal data class LocalAnswer(val text: String, val model: LocalModel, val elapsedMs: Long,
-    val incomplete: Boolean, val metrics: LocalMetrics? = null)
+    val incomplete: Boolean, val metrics: LocalMetrics? = null, val timedOut: Boolean = false)
+
+private val inferenceLease = AtomicBoolean(false)
 
 internal class LocalModels(context: Context, private val tasks: BackgroundTasks) {
     private val store = context.getSharedPreferences("helena_local_v1", Context.MODE_PRIVATE)
     private val directory = File(context.filesDir, "local-models")
+    private val app=context.applicationContext
+    var economy by mutableStateOf(store.getBoolean("core-economy",true))
+        private set
+    var diagnostic by mutableStateOf(store.getString("last-diagnostic",null))
+        private set
+    fun setEconomical(value:Boolean){
+        economy=value
+        store.edit().putBoolean("core-economy",value).apply()
+    }
+    fun thermalStatus(): Int? = runCatching {
+        if(Build.VERSION.SDK_INT>=29) app.getSystemService(android.os.PowerManager::class.java)?.currentThermalStatus else null
+    }.getOrNull()
+    private fun sample():Pair<String,String?> {
+        val pressure=LocalLab(app).memorySnapshot()
+        val level=thermalStatus()
+        val label="RAM livre ${pressure?.availMem?.div(1048576) ?: "?"} MiB · nível térmico Android ${level ?: "?"}"
+        return label to resourceNotice(pressure?.availMem,level,pressure?.lowMemory==true,economy)
+    }
     val supported get() = LocalInference.supported
     var selected by mutableStateOf(LocalModel.LFM)
         private set
@@ -102,13 +122,17 @@ internal class LocalModels(context: Context, private val tasks: BackgroundTasks)
         } catch (_: IOException) { "Não foi possível ler o arquivo GGUF." }
     }
 
-    suspend fun verifyBenchmarkModel(model: LocalModel) = withContext(Dispatchers.IO) {
+    // onProgress informa os bytes conferidos; a primeira conferência de 1 GB leva dezenas de segundos no A14.
+    suspend fun verifyBenchmarkModel(model: LocalModel, onProgress: (suspend (Long, Long) -> Unit)? = null) = withContext(Dispatchers.IO) {
         checkBenchmarkModel(model)?.let { throw IOException(it) }
         val target = file(model)
         val marker = "${target.length()}:${target.lastModified()}:${model.sha256}"
         val key = "verified-gguf-${model.name}"
         if (store.getString(key, null) == marker) return@withContext
         val hash = MessageDigest.getInstance("SHA-256")
+        val total = target.length()
+        var read = 0L
+        var reported = 0L
         target.inputStream().buffered().use { input ->
             val buffer = ByteArray(256 * 1024)
             while (true) {
@@ -116,6 +140,12 @@ internal class LocalModels(context: Context, private val tasks: BackgroundTasks)
                 val count = input.read(buffer)
                 if (count < 0) break
                 hash.update(buffer, 0, count)
+                read += count
+                val now = SystemClock.elapsedRealtime()
+                if (onProgress != null && now - reported >= 750) {
+                    reported = now
+                    withContext(Dispatchers.Main) { onProgress(read, total) }
+                }
             }
         }
         if (hash.digest().joinToString("") { "%02x".format(it) } != model.sha256)
@@ -244,7 +274,7 @@ internal class LocalModels(context: Context, private val tasks: BackgroundTasks)
     suspend fun generate(system: String, user: String, plan: Boolean, assistantPrefix: String = ""): LocalAnswer {
         val model = selected
         if (tasks.running(WorkKind.COMPUTE).any { it.id.startsWith("lab:") })
-            throw ApiFailure("Aguarde o Benchmark local ou pause pela Central de Atividades.")
+            throw ApiFailure("Aguarde o Benchmark local ou pause em Atividade.")
         if (!supported || !enabled || model !in installed) throw ApiFailure(
             "Baixe e selecione um modelo em Inteligência da Helena → Modelos locais.", ApiIssue.CONFIGURATION)
         return infer(model, system, user, plan, assistantPrefix, 0)
@@ -257,31 +287,53 @@ internal class LocalModels(context: Context, private val tasks: BackgroundTasks)
 
     private suspend fun infer(model: LocalModel, system: String, user: String, plan: Boolean,
         assistantPrefix: String, profile: Int): LocalAnswer {
-        if (running) throw ApiFailure("A Helena já está usando o modelo local.")
+        if (!inferenceLease.compareAndSet(false, true)) throw ApiFailure("Runtime ocupado por outra inferência local.")
         running = true
         val start = SystemClock.elapsedRealtime()
+        var result="Interrupção"
+        val threads=modelThreads(economy,Runtime.getRuntime().availableProcessors(),thermalStatus())
+        var before=""
         try {
+            val reading=sample()
+            before=reading.first
+            reading.second?.let { throw ApiFailure(it) }
             val input = model.format(system, user, assistantPrefix, measured = profile != 0)
             val output = withContext(Dispatchers.IO) {
                 suspendCancellableCoroutine { continuation ->
                     val stop = AtomicBoolean()
                     continuation.invokeOnCancellation { stop.set(true) }
-                    val threads = Runtime.getRuntime().availableProcessors().coerceIn(1, 3)
+
                     continuation.resume(LocalInference.generate(file(model).absolutePath.toByteArray(),
                         input.toByteArray(), plan, threads, stop, profile))
                 }
             }
-            val answer = decodeLocalAnswer(output, model, SystemClock.elapsedRealtime() - start, plan)
-            status = if (answer.incomplete) "${model.title} atingiu o limite de resposta."
+            val elapsed = SystemClock.elapsedRealtime() - start
+            // No chat (perfil 0), um tempo esgotado com texto já gerado vira resposta parcial que pode continuar.
+            val answer = if (profile == 0) decodeLocalAnswer(output, model, elapsed, plan, partialOnTimeout = !plan,
+                    timeoutMessage = localStopMessage(LocalStop.TIMEOUT_BEFORE_ANSWER, elapsed, input.length, economy))
+                else decodeLocalAnswer(output, model, elapsed, plan)
+            status = if (answer.timedOut) localStopMessage(LocalStop.TIMEOUT_DURING_ANSWER, answer.elapsedMs, input.length, economy)
+                else if (answer.incomplete) "${model.title} atingiu o limite de resposta."
                 else "${model.title} respondeu em ${answer.elapsedMs / 1000.0} s."
+            result=if(answer.timedOut) "Tempo máximo com resposta parcial" else if(answer.incomplete) "Resposta parcial" else "Concluída"
             return answer
+        } catch(e:Exception) {
+            result=if(e is ApiFailure) e.message.orEmpty().take(120) else e.javaClass.simpleName
+            throw e
         } finally {
+            runCatching {
+                val elapsed=SystemClock.elapsedRealtime()-start
+                diagnostic="${model.title} · $threads threads · $elapsed ms · $result · pedido ${system.length + user.length + assistantPrefix.length} caracteres\n$before → ${sample().first}"
+                store.edit().putString("last-diagnostic",diagnostic).apply()
+            }
             running = false
+            inferenceLease.set(false)
         }
     }
 }
 
-internal fun decodeLocalAnswer(packet: ByteArray?, model: LocalModel, elapsedMs: Long, plan: Boolean): LocalAnswer {
+internal fun decodeLocalAnswer(packet: ByteArray?, model: LocalModel, elapsedMs: Long, plan: Boolean,
+    partialOnTimeout: Boolean = false, timeoutMessage: String? = null): LocalAnswer {
     val text = packet?.let { String(it, Charsets.UTF_8) }.orEmpty()
     val payload = text.drop(1)
     val separator = if (payload.startsWith("@")) payload.indexOf('\n') else -1
@@ -294,9 +346,12 @@ internal fun decodeLocalAnswer(packet: ByteArray?, model: LocalModel, elapsedMs:
     if ((text.firstOrNull() == 'O' || (capped && !plan)) && result.isNotBlank()) {
         return LocalAnswer(result, model, elapsedMs, capped, metrics)
     }
+    if (text.firstOrNull() == 'T' && partialOnTimeout && !plan && result.isNotBlank()) {
+        return LocalAnswer(result, model, elapsedMs, incomplete = true, metrics = metrics, timedOut = true)
+    }
     throw ApiFailure(when (text.firstOrNull()) {
-        'T' -> "O modelo local demorou mais que o limite. Tente uma solicitação mais curta."
-        'M' -> "Não foi possível carregar o modelo local. Feche algumas abas e tente novamente."
+        'T' -> timeoutMessage ?: "Timeout no modelo local. Tente uma solicitação mais curta."
+        'M' -> "Não foi possível carregar o modelo local. Verifique a RAM e a compatibilidade do GGUF."
         'L' -> "O pedido é longo para o teste local. Encurte a mensagem."
         else -> "O modelo local não concluiu a resposta. Tente novamente ou escolha outro."
     }, ApiIssue.INVALID_RESPONSE)

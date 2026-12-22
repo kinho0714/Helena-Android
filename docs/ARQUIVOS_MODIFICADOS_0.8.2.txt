@@ -1,0 +1,30 @@
+Arquivos alterados na 0.8.2 (em relação à 0.8.1)
+
+alterado	CHANGELOG.md
+novo	PROGRESSO_0.8.2.md
+alterado	README.md
+alterado	app/build.gradle.kts
+alterado	app/src/main/java/br/com/helena/DelegationPlan.kt
+alterado	app/src/main/java/br/com/helena/HelenaChat.kt
+alterado	app/src/main/java/br/com/helena/HelenaChatScreen.kt
+alterado	app/src/main/java/br/com/helena/HelenaOrchestrator.kt
+alterado	app/src/main/java/br/com/helena/MainActivity.kt
+novo	app/src/main/java/br/com/helena/Orchestration.kt
+novo	app/src/main/java/br/com/helena/OrchestrationUi.kt
+alterado	app/src/main/java/br/com/helena/SkillRunner.kt
+alterado	app/src/main/java/br/com/helena/Skills.kt
+alterado	app/src/main/java/br/com/helena/SkillsScreen.kt
+alterado	app/src/main/java/br/com/helena/WorkflowEngine.kt
+alterado	app/src/main/java/br/com/helena/WorkflowRunner.kt
+alterado	app/src/main/java/br/com/helena/Workflows.kt
+alterado	app/src/main/java/br/com/helena/WorkflowsScreen.kt
+novo	app/src/test/java/br/com/helena/Orchestration082Test.kt
+alterado	app/src/test/java/br/com/helena/Skills076Test.kt
+novo	docs/CANAIS_0.8.2.md
+alterado	docs/CHANGELOG.md
+novo	docs/CHECKLIST_A14_0.8.2.md
+novo	docs/ORQUESTRACAO.md
+novo	docs/PENDENCIAS_0.8.2.md
+novo	docs/TEST_REPORT_0.8.2.md
+novo	docs/renders_0.8.2/082_plano_cartao.png
+novo	docs/renders_0.8.2/082_plano_cartao_fonte_grande.png

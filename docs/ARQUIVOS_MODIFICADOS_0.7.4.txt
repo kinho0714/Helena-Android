@@ -1,0 +1,36 @@
+Arquivos novos e modificados na 0.7.4 (em relação à 0.7.3)
+
+Novos:
+  app/src/main/java/br/com/helena/BrainRelations.kt
+  app/src/main/java/br/com/helena/HelenaTools.kt
+  app/src/main/java/br/com/helena/ToolRuntime.kt
+  app/src/test/java/br/com/helena/BrainRelationsTest.kt
+  app/src/test/java/br/com/helena/ChatMarkdownTest.kt
+  app/src/test/java/br/com/helena/HelenaToolsTest.kt
+  app/src/test/java/br/com/helena/StabilityTest.kt
+  app/src/test/java/br/com/helena/UpdateCompatibilityTest.kt
+
+Modificados:
+  CHANGELOG.md
+  app/build.gradle.kts
+  app/src/main/java/br/com/helena/ActivityCenter.kt
+  app/src/main/java/br/com/helena/BackgroundTasks.kt
+  app/src/main/java/br/com/helena/BrainReview.kt
+  app/src/main/java/br/com/helena/BrainScreen.kt
+  app/src/main/java/br/com/helena/BrainStore.kt
+  app/src/main/java/br/com/helena/ChatMarkdown.kt
+  app/src/main/java/br/com/helena/DelegationPanel.kt
+  app/src/main/java/br/com/helena/HelenaChat.kt
+  app/src/main/java/br/com/helena/HelenaChatScreen.kt
+  app/src/main/java/br/com/helena/HelenaOrchestrator.kt
+  app/src/main/java/br/com/helena/ImageVideoControls.kt
+  app/src/main/java/br/com/helena/MainActivity.kt
+  app/src/main/java/br/com/helena/MemoryGuide.kt
+  docs/SKILLS.md
+
+Documentos novos:
+  docs/AUDIT_0.7.4.md
+  docs/TEST_REPORT_0.7.4.md
+  docs/CHECKLIST_A14_0.7.4.md
+  docs/PENDENCIAS_0.7.4.md
+  docs/ARQUIVOS_MODIFICADOS_0.7.4.txt

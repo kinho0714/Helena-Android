@@ -34,7 +34,7 @@ internal data class LabRow(
         error == null && operational -> LabOutcome.OPERATIONAL
         error == null && !executionFailed -> LabOutcome.OFF_SCHEMA
         error == "limite de resposta" -> LabOutcome.RESPONSE_LIMIT
-        error?.contains("demorou") == true -> LabOutcome.TIMEOUT
+        error != null && (error.contains("demorou") || error.startsWith("Timeout") || error.contains("tempo máximo")) -> LabOutcome.TIMEOUT
         error?.startsWith("Não foi possível carregar") == true -> LabOutcome.LOAD_FAILURE
         else -> LabOutcome.ERROR
     }

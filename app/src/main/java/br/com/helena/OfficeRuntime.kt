@@ -35,7 +35,7 @@ internal fun currentOfficeStatus(
         OfficeKind.WEB -> {
             val tab = tabs[link.target]
             val page = browser.state(link.target)
-            val session = if (tab != null && tab.provider.embeddedHosts.isNotEmpty() && !browser.supportsProfiles)
+            val session = if (tab != null && tab.allowedHosts.isNotEmpty() && !browser.supportsProfiles)
                 TabSession.WEBVIEW_REQUIRED else browser.checkedSession(link.target)
             val assignment = media.job?.takeIf { activity != OfficeActivity.IDLE }?.let {
                 OfficeAssignment(employee.id, it.id)

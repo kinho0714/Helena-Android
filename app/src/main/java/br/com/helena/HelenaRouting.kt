@@ -17,7 +17,7 @@ internal enum class Engine(
 }
 
 internal enum class RouteMode(val title: String, val engine: Engine? = null) {
-    AUTO("Automático"),
+    AUTO("Automático"), LOCAL("Helena Local"),
     COMPARE("Comparar IAs"),
     OPENAI("OpenAI", Engine.OPENAI),
     CLAUDE("Claude", Engine.CLAUDE),
@@ -35,6 +35,7 @@ internal fun chatPlan(
     previous: Engine?,
     order: List<Engine> = Engine.entries.toList()
 ): List<ChatStep> {
+    if(mode==RouteMode.LOCAL) return emptyList()
     mode.engine?.let { return listOf(ChatStep(it, StepKind.ANSWER)) }
     val named = Engine.entries.mapNotNull { engine ->
         engine.aliases.find(text)?.range?.first?.let { index -> engine to index }

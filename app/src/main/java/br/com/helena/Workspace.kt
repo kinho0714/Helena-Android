@@ -9,14 +9,30 @@ import java.util.UUID
 internal enum class Provider(
     val title: String,
     val home: String,
-    val embeddedHosts: Set<String> = emptySet()
+    val embeddedHosts: Set<String> = emptySet(),
+    /**
+     * Somente os quatro provedores internos históricos podem usar recursos
+     * nativos (scripts de sessão/cota, ponte de download blob, leitura de
+     * página). Provedores novos e sites personalizados são apenas navegação
+     * isolada, sem interfaces nativas expostas à página.
+     */
+    val nativeCapabilities: Boolean = false
 ) {
-    CHATGPT("ChatGPT", "https://chatgpt.com", setOf("chatgpt.com", "www.chatgpt.com", "chat.openai.com", "auth.openai.com", "auth0.openai.com")),
-    CLAUDE("Claude", "https://claude.ai", setOf("claude.ai", "www.claude.ai")),
-    GEMINI("Gemini", "https://gemini.google.com"),
-    PERPLEXITY("Perplexity", "https://www.perplexity.ai", setOf("www.perplexity.ai", "perplexity.ai")),
-    COPILOT("Copilot", "https://copilot.microsoft.com"),
-    DEEPSEEK("DeepSeek", "https://chat.deepseek.com", setOf("chat.deepseek.com")),
+    CHATGPT("ChatGPT", "https://chatgpt.com", setOf("chatgpt.com", "www.chatgpt.com", "chat.openai.com", "auth.openai.com", "auth0.openai.com"), nativeCapabilities = true),
+    CLAUDE("Claude", "https://claude.ai", setOf("claude.ai", "www.claude.ai"), nativeCapabilities = true),
+    // Hosts exatos de entrada. Redirecionamentos para outros hosts não são
+    // autorizados até validação física de cada fluxo de login.
+    GEMINI("Gemini", "https://gemini.google.com", setOf("gemini.google.com")),
+    PERPLEXITY("Perplexity", "https://www.perplexity.ai", setOf("www.perplexity.ai", "perplexity.ai"), nativeCapabilities = true),
+    COPILOT("Copilot", "https://copilot.microsoft.com", setOf("copilot.microsoft.com")),
+    DEEPSEEK("DeepSeek", "https://chat.deepseek.com", setOf("chat.deepseek.com"), nativeCapabilities = true),
+    // 0.8.4.1 · 001 · Login observado no aparelho passa por auth.muse.ai (host exato, sem curinga) e volta a muse.ai.
+    MUSE("Muse", "https://muse.ai", setOf("muse.ai", "auth.muse.ai")),
+    GROK("Grok", "https://grok.com", setOf("grok.com")),
+    MISTRAL("Mistral Le Chat", "https://chat.mistral.ai", setOf("chat.mistral.ai")),
+    QWEN("Qwen Chat", "https://chat.qwen.ai", setOf("chat.qwen.ai")),
+    // Painel/chat do OpenRouter a confirmar fisicamente; não presumir caminho.
+    OPENROUTER("OpenRouter", "https://openrouter.ai", setOf("openrouter.ai")),
     CUSTOM("Outro site", "")
 }
 
@@ -25,13 +41,34 @@ internal data class AccountTab(
     val provider: Provider,
     val label: String,
     val home: String,
-    val email: String? = null
+    val email: String? = null,
+    val originProject: String? = null
 ) {
     val profile: String get() = "helena-$id"
-    val host: String get() = Uri.parse(home).host.orEmpty()
+    val host: String get() = Uri.parse(home).host.orEmpty().lowercase()
+
+    /**
+     * Origem autorizada desta aba. Para "Outro site", é somente o host exato
+     * escolhido pelo usuário nesta aba — nunca uma lista global nem todos os
+     * subdomínios. Endereço personalizado inseguro não autoriza host algum,
+     * mas a aba existente é preservada.
+     */
+    val allowedHosts: Set<String>
+        get() = if (provider == Provider.CUSTOM) {
+            customTabHost(home)?.let { setOf(it) }.orEmpty()
+        } else {
+            provider.embeddedHosts
+        }
+
+    val nativeCapabilities: Boolean get() = provider.nativeCapabilities
+
+    /** H-SEC-01: hosts da ponte/scripts nativos, separados dos de navegacao. Login nunca entra. */
+    val bridgeHosts: Set<String>
+        get() = if (!provider.nativeCapabilities) emptySet()
+            else provider.embeddedHosts - setOf("auth.openai.com", "auth0.openai.com", "auth.muse.ai", "accounts.google.com")
 
     fun usesInternalBrowser(supportsProfiles: Boolean): Boolean =
-        supportsProfiles && provider.embeddedHosts.isNotEmpty()
+        supportsProfiles && allowedHosts.isNotEmpty()
 }
 
 internal fun httpsUri(value: String): Uri? {
@@ -80,7 +117,8 @@ internal fun decodeAccountTabs(json: String): List<AccountTab> {
             Provider.valueOf(item.getString("provider")),
             item.getString("label"),
             item.getString("home"),
-            item.optString("email").let(::webEmailOrNull)
+            item.optString("email").let(::webEmailOrNull),
+            item.optString("originProject").takeIf { it.isNotBlank() }
         )
     }
 }
@@ -91,6 +129,7 @@ internal fun encodeAccountTabs(tabs: List<AccountTab>): String {
         val item = JSONObject().put("id", tab.id).put("provider", tab.provider.name)
             .put("label", tab.label).put("home", tab.home)
         tab.email?.let { item.put("email", it) }
+        tab.originProject?.let { item.put("originProject", it) }
         array.put(item)
     }
     return array.toString()

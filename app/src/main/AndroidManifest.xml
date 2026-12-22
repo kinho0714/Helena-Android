@@ -5,7 +5,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 0.8.3 · Opcional: acionar node control.js (start/status/stop) da ponte no Termux. Pedida com explicação; recusar mantém o fluxo manual. -->
+    <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
     <queries>
+        <package android:name="com.termux" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <category android:name="android.intent.category.BROWSABLE" />
@@ -20,12 +23,15 @@
         android:label="${helenaAppName}"
         android:icon="@mipmap/ic_lacreme"
         android:theme="@style/Theme.LaCreme"
-        android:usesCleartextTraffic="false">
+        android:usesCleartextTraffic="false"
+        android:networkSecurityConfig="@xml/network_security_config">
         <service android:name=".TransferWorkService" android:exported="false" android:foregroundServiceType="dataSync" />
         <service android:name=".ComputeWorkService" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-started local model benchmark or document knowledge analysis with progress, pause, and cancellation" />
         </service>
+        <!-- 0.8.3 · Retorno do Termux: só pelo PendingIntent explícito do próprio app (não exportado). -->
+        <receiver android:name=".TermuxResultReceiver" android:exported="false" />
         <activity
             android:name=".MainActivity"
             android:alwaysRetainTaskState="true"

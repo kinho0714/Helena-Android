@@ -14,10 +14,53 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.em
+import org.commonmark.ext.gfm.tables.TableBlock
+import org.commonmark.ext.gfm.tables.TableCell
+import org.commonmark.ext.gfm.tables.TableHead
+import org.commonmark.ext.gfm.tables.TableRow
+import org.commonmark.ext.gfm.tables.TablesExtension
 import org.commonmark.node.*
 import org.commonmark.parser.Parser
 
-private val markdownParser = Parser.builder().build()
+private val markdownParser = Parser.builder().extensions(listOf(TablesExtension.create())).build()
+
+private fun plainText(node: Node): String = buildString {
+    fun walk(current: Node) {
+        when (current) {
+            is org.commonmark.node.Text -> append(current.literal)
+            is Code -> append(current.literal)
+            is SoftLineBreak, is HardLineBreak -> append(' ')
+            else -> {
+                var child = current.firstChild
+                while (child != null) { walk(child); child = child.next }
+            }
+        }
+    }
+    walk(node)
+}.trim()
+
+/** Linhas de uma tabela GFM: a primeira é o cabeçalho quando houver. */
+internal fun markdownTableRows(table: Node): List<Pair<Boolean, List<String>>> {
+    val rows = mutableListOf<Pair<Boolean, List<String>>>()
+    var section = table.firstChild
+    while (section != null) {
+        var row = section.firstChild
+        while (row != null) {
+            if (row is TableRow) {
+                val cells = mutableListOf<String>()
+                var cell = row.firstChild
+                while (cell != null) {
+                    if (cell is TableCell) cells += plainText(cell)
+                    cell = cell.next
+                }
+                rows += (section is TableHead) to cells
+            }
+            row = row.next
+        }
+        section = section.next
+    }
+    return rows
+}
 
 @Composable
 internal fun ChatMarkdown(source: String) {
@@ -87,6 +130,30 @@ internal fun renderChatMarkdown(source: String, accent: Color, codeBackground: C
                         render(child, listDepth + 1)
                         child = child.next
                         if (child != null) append("\n")
+                    }
+                    if (node.next != null) append("\n\n")
+                }
+                is TableBlock -> {
+                    val rows = markdownTableRows(node)
+                    val columns = rows.maxOfOrNull { it.second.size } ?: 0
+                    val widths = (0 until columns).map { column ->
+                        rows.maxOf { (it.second.getOrNull(column) ?: "").length }.coerceAtMost(28)
+                    }
+                    rows.forEachIndexed { index, (header, cells) ->
+                        val line = (0 until columns).joinToString(" │ ") { column ->
+                            val value = cells.getOrNull(column) ?: ""
+                            val clipped = if (value.length > 28) value.take(27) + "…" else value
+                            clipped.padEnd(widths[column])
+                        }.trimEnd()
+                        withStyle(SpanStyle(fontFamily = FontFamily.Monospace,
+                            fontWeight = if (header) FontWeight.Bold else null)) { append(line) }
+                        if (index < rows.lastIndex) append("\n")
+                        if (header && rows.getOrNull(index + 1)?.first == false) {
+                            withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) {
+                                append(widths.joinToString("─┼─") { "─".repeat(it) })
+                            }
+                            append("\n")
+                        }
                     }
                     if (node.next != null) append("\n\n")
                 }

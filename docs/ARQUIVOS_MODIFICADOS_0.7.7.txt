@@ -1,0 +1,28 @@
+Arquivos alterados ou criados na 0.7.7 em relação à base 0.7.6
+
+M CHANGELOG.md
+M README.md
+M ROADMAP.md
+M app/build.gradle.kts                                   versionCode 49, versionName 0.7.7 (assinatura sem alteração)
+M app/src/main/java/br/com/helena/HelenaChat.kt          conversa de origem no registro do escritório, consentFor, controlador do Terminal
+M app/src/main/java/br/com/helena/HelenaOrchestrator.kt  parâmetro thread em add
+M app/src/main/java/br/com/helena/HelenaThreads.kt       officeThreadTarget
+M app/src/main/java/br/com/helena/ProjectDesk.kt         botão e tela do Terminal no Workspace
+M app/src/main/java/br/com/helena/SkillRunner.kt         revalidação na confirmação, discard, cancel por projeto, sincronização global
+M app/src/main/java/br/com/helena/Skills.kt              origem TERMINAL, fingerprint da prévia, skillConfirmationIssue, executores compartilhados
+M app/src/main/java/br/com/helena/SkillsScreen.kt        executores compartilhados, confirmação com projeto esperado
+A app/src/main/java/br/com/helena/Terminal.kt            gramática, sessão, escopo, histórico (camada pura)
+A app/src/main/java/br/com/helena/TerminalController.kt  ligação com app, SkillRunner e persistência
+A app/src/main/java/br/com/helena/TerminalScreen.kt      interface Compose
+A app/src/test/java/br/com/helena/Terminal077Test.kt
+A app/src/test/java/br/com/helena/Regression077Test.kt
+M design/DESIGN.md
+M docs/ROADMAP.md
+A docs/TERMINAL.md
+A docs/PENDENCIAS_0.7.7.md
+A docs/TEST_REPORT_0.7.7.md
+A docs/CHECKLIST_A14_0.7.7.md
+A docs/ARQUIVOS_MODIFICADOS_0.7.7.txt
+A docs/renders_0.7.7/*.png                               7 capturas Robolectric com dados fictícios
+
+Sem alteração: PortableBackup.kt (backup v4), Workspace.kt, SkillStore.kt, perfis Web, sessões, modelos, downloads, runtime nativo, assinatura.

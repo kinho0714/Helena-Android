@@ -1,3 +1,31 @@
+.gradle/
+.idea/
+local.properties
+**/build/
+.DS_Store
+*.iml
+
+# Signing material and local backups
+*.p12
+*.jks
+*.keystore
+laCreme_Senha_Keystore.txt
+signing.properties
+laCreme-backup*.zip
+
+# Credenciais e resultados locais
+.env
+.env.*
+*.pem
+*.key
+auth.json
+*.apk
+*.aab
+node_modules/
+.codex/
+.helena-083/
+.helena-codex/
+
 # Android, Gradle, Kotlin e NDK
 .gradle/
 .kotlin/

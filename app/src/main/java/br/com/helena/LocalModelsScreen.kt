@@ -68,7 +68,7 @@ internal fun LocalModelsScreen(state: LocalModels, close: () -> Unit) {
                 LocalStatePill(if (state.supported) "Motor ARM64 pronto" else "Motor indisponível",
                     if (state.supported) ActivityMint else scheme.error)
             }
-            Text("Inteligência local", style = MaterialTheme.typography.headlineMedium.copy(fontFamily = FontFamily.Serif),
+            Text("Modelos locais", style = MaterialTheme.typography.headlineMedium.copy(fontFamily = FontFamily.Serif),
                 letterSpacing = (-.5).sp)
             Text("Modelos que rodam no aparelho. As respostas locais não precisam de chave de API.",
                 style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
@@ -102,7 +102,7 @@ internal fun LocalModelsScreen(state: LocalModels, close: () -> Unit) {
                         Column(Modifier.weight(1f)) {
                             Text(model.title, style = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Serif),
                                 maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text("${model.sizeLabel} · quantização Q4_K_M", style = MaterialTheme.typography.bodySmall,
+                            Text("${model.sizeLabel} · versão compacta (Q4_K_M)", style = MaterialTheme.typography.bodySmall,
                                 color = scheme.onSurfaceVariant)
                         }
                     }

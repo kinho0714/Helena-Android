@@ -40,7 +40,7 @@ internal fun sessionReport(tabs: List<AccountTab>, states: Map<String, TabSessio
 
 internal fun sessionProbeScript(provider: Provider): String {
     val markers = when (provider) {
-        Provider.CHATGPT -> """[data-testid="accounts-profile-button"],[data-testid="profile-button"],[data-testid="logout-menu-item"]"""
+        Provider.CHATGPT -> """[data-testid="accounts-profile-button-mobile"],[data-testid="user-profile-button"],[data-testid="accounts-profile-button"],[data-testid="profile-button"],[data-testid="logout-menu-item"]"""
         Provider.CLAUDE -> """[data-testid="user-menu-button"],[data-testid="account-menu-button"],[data-testid="logout-menu-item"]"""
         else -> """[data-testid="account-menu-button"],[data-testid="logout-menu-item"]"""
     }
@@ -67,7 +67,7 @@ internal fun sessionProbeScript(provider: Provider): String {
           const signIn = matches('[data-testid="login-button"],[data-testid="signin-button"]') ||
             controls.some(element => /^(log in|sign in|entrar|iniciar sess[aã]o|fazer login)$/.test(label(element)));
           const active = matches('$markers') || controls.some(element =>
-            /^(open (?:account|profile|user) menu|account menu|profile menu|menu (?:da conta|do perfil)|log out|sign out|sair da conta)$/.test(label(element)));
+            /^(open (?:account|profile|user) menu|account menu|profile menu|(?:abrir (?:o )?)?menu (?:da conta|do perfil|do usu[aá]rio)|log out|sign out|sair da conta)$/.test(label(element)));
           if (signIn === active) return 'UNKNOWN';
           return active ? 'ACTIVE' : 'SIGN_IN';
         })()

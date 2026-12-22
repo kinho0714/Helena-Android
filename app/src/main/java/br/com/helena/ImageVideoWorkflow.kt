@@ -43,6 +43,31 @@ internal class ImageVideoWorkflow(
         it.provider == Provider.CHATGPT && it.usesInternalBrowser(browser.supportsProfiles)
     }
 
+    suspend fun manual(plan:ImageVideoPlan, pick:()->Unit) {
+        var ready=false
+        operate({}) {
+            requireNewTask()
+            if(containsCredential(plan.videoPrompt)) throw ApiFailure("Remova credenciais antes de começar.")
+            save(ImageVideoJob(plan.copy(source="manual",imagePrompt="Arquivo local")))
+            ready=true
+        }
+        if(ready) pick()
+    }
+
+    suspend fun prepareTransfer(image:File,artifact:DelegationArtifact,destination:String,prompt:String,worker:String) {
+        operate({}) {
+            requireNewTask()
+            if(tabs().none{it.id==destination} || artifact.mime !in ImageFormats || containsCredential(prompt))
+                throw ApiFailure("Confira a aba interna, o tipo da imagem e a instrução.")
+            val next=ImageVideoJob(ImageVideoPlan("manual",destination,"Arquivo do escritório",prompt.take(4000)),
+                step=ImageVideoStep.VIDEO_REQUEST,imageType=artifact.mime,imageDigest=artifact.digest,plannerModel="Escritório",destinationWorker=worker)
+            withContext(Dispatchers.IO) {
+                copyVerifiedImage(image,mediaFile(next,artifact.mime,false),artifact)
+            }
+            save(next)
+        }
+    }
+
     suspend fun start(plan: ImageVideoPlan, showTab: (AccountTab) -> Unit, showChat: () -> Unit) {
         operate(showChat) {
             requireNewTask()
@@ -139,6 +164,7 @@ internal class ImageVideoWorkflow(
         val available = tabs()
         val source = available.firstOrNull { it.id == current.plan.source }
         if (current.step in setOf(ImageVideoStep.IMAGE_REQUEST, ImageVideoStep.IMAGE_SUBMIT, ImageVideoStep.IMAGE_WAIT)) {
+            if(current.plan.source=="manual") throw ApiFailure("Escolha a imagem e depois toque em Continuar para vídeo.")
             val imageTab = source ?: throw ApiFailure("A aba da imagem foi removida. Você ainda pode escolher uma imagem.")
             status = "Abrindo a aba ${imageTab.label}…"
             activeWebTab = imageTab.id
@@ -161,6 +187,11 @@ internal class ImageVideoWorkflow(
             return
         }
 
+        if(current.plan.source=="manual" && current.plannerModel=="Escritório") {
+            val linked=workspace.employees().find{it.id==current.destinationWorker && it.link.kind==OfficeKind.WEB && it.link.target==current.plan.destination}
+            if(linked==null || !linked.enabled || OfficePermission.OFFICE_FILES !in linked.permissions)
+                throw ApiFailure("Permissão de arquivos indisponível. Confira o funcionário do destino.")
+        }
         val destination = available.firstOrNull { it.id == current.plan.destination }
             ?: throw ApiFailure("A aba do vídeo não está disponível. A imagem está salva e pode ser usada no Wan.")
         if (source?.id == destination.id) throw ApiFailure("Escolha duas abas diferentes.")
@@ -401,6 +432,13 @@ internal class ImageVideoWorkflow(
             save(current.copy(step = if (current.plan.imageOnly) ImageVideoStep.DONE else ImageVideoStep.VIDEO_REQUEST, imageType = mime, imageDigest = digest))
         }
     }
+
+    // 0.8.4.1 · 009 · Conversa de origem do resultado: ações de imagem/vídeo só aparecem onde a mídia foi pedida.
+    fun claimOrigin(jobId: String, origin: String) {
+        if (preferences.getString("origin:$jobId", null) == null)
+            preferences.edit().putString("origin:$jobId", origin).apply()
+    }
+    fun originOf(jobId: String): String? = preferences.getString("origin:$jobId", null)
 
     fun savedImage(): File? = job?.let { current -> current.imageType?.let { mediaFile(current, it, video = false) } }?.takeIf(File::isFile)
 

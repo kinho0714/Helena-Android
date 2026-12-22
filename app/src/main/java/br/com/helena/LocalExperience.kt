@@ -33,7 +33,7 @@ import java.util.Locale
 internal val LocalMainColor = Lavender
 internal val LocalExperimentalColor = Periwinkle
 internal val LocalLegacyColor = Outline
-private val LocalMono = FontFamily.Monospace
+private val LocalMono = FontFamily.Default // 0.8.1 · monoespaçada só no Terminal e em código
 
 internal fun formatBytesPt(bytes: Long): String {
     val locale = Locale.forLanguageTag("pt-BR")

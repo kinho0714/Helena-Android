@@ -48,7 +48,7 @@ internal fun LabBar(fraction: Float?, color: Color, label: String) {
                     .background(color))
             }
         }
-        Text(label, Modifier.width(118.dp), style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+        Text(label, Modifier.width(118.dp), style = MaterialTheme.typography.labelSmall,
             textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -116,7 +116,7 @@ internal fun LabComparison(runs: List<LabRun>) {
                     Text(run.title, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 1,
                         overflow = TextOverflow.Ellipsis)
                     Text("${run.operationalHits} acertos · ${run.executed - run.operationalHits} fora · ${run.errors} erros · ${run.timeouts} tempo",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        style = MaterialTheme.typography.labelSmall,
                         color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }

@@ -85,7 +85,7 @@ internal fun LocalLabScreen(models: LocalModels, backgroundBusy: Boolean, close:
         }
         Text("Laboratório", style = MaterialTheme.typography.headlineMedium.copy(fontFamily = FontFamily.Serif),
             letterSpacing = (-.5).sp)
-        Text("Benchmark v$LocalLabVersion · ${localLabCases.size} casos em ${localLabAreas.size} áreas · sem ações reais",
+        Text("${localLabCases.size} casos em ${localLabAreas.size} áreas · simulação, nenhuma ação real · versão $LocalLabVersion",
             style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = scheme.onSurfaceVariant)
         message?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = scheme.secondary) }
         if (!models.supported) Text("O motor local exige Android ARM64.", style = MaterialTheme.typography.bodySmall,
@@ -101,6 +101,15 @@ internal fun LocalLabScreen(models: LocalModels, backgroundBusy: Boolean, close:
         when (tab) {
             0 -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 LabActiveRun(work, tasks)
+                Row(verticalAlignment=Alignment.CenterVertically){
+                    androidx.compose.material3.Checkbox(models.economy,{models.setEconomical(it)},enabled=work==null)
+                    Text("Modo econômico · até duas threads")
+                }
+                models.diagnostic?.let{Text(it,style=MaterialTheme.typography.bodySmall)}
+                tasks.records.filter{it.id.startsWith("lab:sequence:") && it.status in setOf(WorkStatus.FAILED,WorkStatus.PAUSED,WorkStatus.MANUAL)}.take(1).forEach { row ->
+                    Text(row.detail,style=MaterialTheme.typography.bodySmall)
+                    TextButton(enabled=work==null,onClick={message=startLabSequence(context,models,row.id)}){Text("Retomar sequência")}
+                }
                 TextButton(onClick = { message = startLabSequence(context, models) }) { Text("Testar modelos instalados em sequência") }
                 LocalLabModelBenches(models, backgroundBusy, work, tasks, reports, context, onCases = { chooseCase = it },
                     onError = { message = it })
@@ -184,7 +193,7 @@ private fun LabActiveRun(work: WorkRecord?, tasks: BackgroundTasks) {
                 TextButton(onClick = { tasks.stop(work.id, false) }) { Text("Pausar") }
                 TextButton(onClick = { tasks.stop(work.id, true) }) { Text("Cancelar", color = scheme.error) }
             }
-            Text("Você pode sair desta tela. A benchmark continua em segundo plano e aparece na Central de Atividades.",
+            Text("Você pode sair desta tela. A benchmark continua em segundo plano e aparece em Atividade.",
                 style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
         }
     }
@@ -201,7 +210,8 @@ private fun LocalLabModelBenches(models: LocalModels, backgroundBusy: Boolean, w
         val saved = tasks.record("lab:${model.name}")
         val installed = model in models.installed
         val resumable = report?.optInt("suite") == LocalLabVersion &&
-            saved != null && saved.status in setOf(WorkStatus.PAUSED, WorkStatus.FAILED)
+            (saved?.status in setOf(WorkStatus.PAUSED, WorkStatus.FAILED,WorkStatus.MANUAL) ||
+             report.optString("state") in setOf("em execução","pausado","interrompido","runtime ocupado","falha de carregamento"))
         val accent = LabSeriesColors[index % LabSeriesColors.size]
         Surface(shape = RoundedCornerShape(24.dp), color = scheme.surface,
             border = BorderStroke(1.dp, scheme.outlineVariant), modifier = Modifier.fillMaxWidth()) {
