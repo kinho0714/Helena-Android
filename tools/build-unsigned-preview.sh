@@ -37,6 +37,9 @@ python3 tools/test-sign-preview-private.py | tee "$out/evidence/sign-gates-mock.
     printf 'variant=debug, helenaPreview=true, helenaUnsignedPreview=true, non-debuggable, unsigned\n'
     java -version 2>&1; javac -version; node --version
     printf 'sdk=35\nbuild-tools=35.0.0\n'
+    cat "$sdk/platforms/android-35/source.properties" "$bt/source.properties"
+    "$bt/aapt" version; "$bt/apksigner" version
+    uname -m
     bash gradlew --version
 } | tee "$out/evidence/environment.txt"
 args=(-PhelenaPreview=true -PhelenaUnsignedPreview=true -Pkotlin.compiler.execution.strategy=in-process --no-configuration-cache --no-daemon --no-build-cache --console=plain)
